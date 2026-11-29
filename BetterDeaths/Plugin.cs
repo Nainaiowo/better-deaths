@@ -51,6 +51,8 @@ public sealed partial class Plugin : IDalamudPlugin
     private const string ShortCommandName = "/bd";
     private const string WidgetCommandName = "/bdw";
     private const string DamageMeterWidgetCommandName = "/bdm";
+    internal const string GcdTimelineCommandName = "/gcdt";
+    internal const string GcdHistoryCommandName = "/gcdh";
     private const string DamageMeterResetCommandName = "/bdr";
     private const string ReadyCheckCommandName = "/rc";
     private const string FoodCheckCommandName = "/foodcheck";
@@ -327,9 +329,13 @@ public sealed partial class Plugin : IDalamudPlugin
     private readonly WindowSystem windowSystem = new("BetterDeaths");
     private readonly bool readyCheckCommandRegistered;
     private readonly bool foodCheckCommandRegistered;
+    private readonly bool gcdTimelineCommandRegistered;
+    private readonly bool gcdHistoryCommandRegistered;
     private readonly RecapWindow recapWindow;
     private readonly CurrentPullWidgetWindow currentPullWidgetWindow;
     private readonly DamageMeterWidgetWindow damageMeterWidgetWindow;
+    private readonly GcdTimelineWindow gcdTimelineWindow;
+    internal GcdTimelineHistory GcdHistory { get; } = new();
     private readonly DeathRecapPopupWindow deathRecapPopupWindow;
     private readonly List<PartyMemberSnapshot> currentMembers = [];
     private readonly List<PartyDeathRecord> currentDeaths = [];
@@ -627,6 +633,7 @@ public sealed partial class Plugin : IDalamudPlugin
             IsOpen = Configuration.ShowDamageMeterWidget,
         };
         windowSystem.AddWindow(damageMeterWidgetWindow);
+        gcdTimelineWindow = new GcdTimelineWindow(this, recapWindow);
 
         CommandManager.AddHandler(MainCommandName, new CommandInfo(OnCommand)
         {
@@ -644,6 +651,20 @@ public sealed partial class Plugin : IDalamudPlugin
         {
             HelpMessage = "Toggle the Better Deaths DPS meter widget.",
         });
+        gcdTimelineCommandRegistered = CommandManager.AddHandler(GcdTimelineCommandName, new CommandInfo(
+            (_, _) => SetShowGcdTimeline(!Configuration.ShowGcdTimeline))
+        {
+            HelpMessage = "Show or hide the Better Deaths GCD Timeline.",
+        });
+        if (!gcdTimelineCommandRegistered)
+            Log.Warning($"Better Deaths could not register {GcdTimelineCommandName} because another command handler already uses it.");
+        gcdHistoryCommandRegistered = CommandManager.AddHandler(GcdHistoryCommandName, new CommandInfo(
+            (_, _) => SetShowGcdHistoryStrip(!Configuration.ShowGcdHistoryStrip))
+        {
+            HelpMessage = "Show or hide the Better Deaths GCD History.",
+        });
+        if (!gcdHistoryCommandRegistered)
+            Log.Warning($"Better Deaths could not register {GcdHistoryCommandName} because another command handler already uses it.");
         CommandManager.AddHandler(DamageMeterResetCommandName, new CommandInfo(OnDamageMeterResetCommand)
         {
             HelpMessage = "Reset the DPS meter in the overworld, saving the current encounter. Unavailable inside duties.",
@@ -779,6 +800,8 @@ public sealed partial class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi -= OpenMainUi;
         PluginInterface.UiBuilder.Draw -= DrawUi;
         Framework.Update -= OnFrameworkUpdate;
+        if (gcdTimelineWindow.HasNativeResources)
+            Framework.RunOnFrameworkThread(gcdTimelineWindow.Dispose).GetAwaiter().GetResult();
         UnregisterAddonInspectorLifecycleListeners();
         ChatGui.LogMessage -= OnLogMessage;
         ChatGui.ChatMessage -= OnChatMessage;
@@ -805,6 +828,10 @@ public sealed partial class Plugin : IDalamudPlugin
         if (foodCheckCommandRegistered)
             CommandManager.RemoveHandler(FoodCheckCommandName);
         CommandManager.RemoveHandler(DamageMeterResetCommandName);
+        if (gcdTimelineCommandRegistered)
+            CommandManager.RemoveHandler(GcdTimelineCommandName);
+        if (gcdHistoryCommandRegistered)
+            CommandManager.RemoveHandler(GcdHistoryCommandName);
         CommandManager.RemoveHandler(DamageMeterWidgetCommandName);
         CommandManager.RemoveHandler(WidgetCommandName);
         CommandManager.RemoveHandler(ShortCommandName);
@@ -816,6 +843,7 @@ public sealed partial class Plugin : IDalamudPlugin
     {
         deathRecapPopupWindow.RefreshVisibility();
         windowSystem.Draw();
+        gcdTimelineWindow.Draw();
         recapWindow.DrawPartyCooldownOverlay();
     }
 
@@ -855,6 +883,11 @@ public sealed partial class Plugin : IDalamudPlugin
         try
         {
             var now = DateTime.UtcNow;
+            if (Configuration.ShowGcdTimeline || Configuration.ShowGcdHistoryStrip)
+            {
+                try { UpdateGcdTimeline(); }
+                catch (Exception error) { Log.Debug(error, "Could not sample the local timeline cast."); }
+            }
             UpdatePartyCooldownTracking();
             PublishCompletedDamageEncounters();
             RefreshTerritoryCaptureState();

@@ -8,7 +8,7 @@ namespace BetterDeaths.Windows;
 
 public sealed partial class RecapWindow
 {
-    private enum HudSettingsView { DamageMeter, DeathWidget, PartyCooldowns, FoodCheck }
+    private enum HudSettingsView { DamageMeter, DeathWidget, PartyCooldowns, FoodCheck, GcdTimeline }
     private HudSettingsView hudSettingsView;
     private GuideTarget? hudGuideTarget;
 
@@ -56,6 +56,7 @@ public sealed partial class RecapWindow
                 HudSettingsView.DamageMeter => "DPS",
                 HudSettingsView.DeathWidget => "Deaths",
                 HudSettingsView.PartyCooldowns => "Cooldowns",
+                HudSettingsView.GcdTimeline => "Timeline",
                 _ => "Food",
             };
             bool clicked;
@@ -67,6 +68,7 @@ public sealed partial class RecapWindow
                     HudSettingsView.DamageMeter => FontAwesomeIcon.ChartBar,
                     HudSettingsView.DeathWidget => FontAwesomeIcon.Skull,
                     HudSettingsView.PartyCooldowns => FontAwesomeIcon.Clock,
+                    HudSettingsView.GcdTimeline => FontAwesomeIcon.Stream,
                     _ => FontAwesomeIcon.Utensils,
                 };
                 clicked = DrawSegmentedButton(icon.ToIconString(), $"HudSettings{views[index]}", selected, width, height);
@@ -95,6 +97,9 @@ public sealed partial class RecapWindow
             case HudSettingsView.FoodCheck:
                 DrawReviewPanel("##HudFoodCheck", Vector2.Zero, DrawFoodCheckSettings);
                 break;
+            case HudSettingsView.GcdTimeline:
+                DrawReviewPanel("##HudGcdTimeline", Vector2.Zero, DrawGcdTimelineSettings);
+                break;
         }
     }
 
@@ -103,6 +108,7 @@ public sealed partial class RecapWindow
         HudSettingsView.DamageMeter => "DPS Meter",
         HudSettingsView.DeathWidget => "Death Window",
         HudSettingsView.PartyCooldowns => "Party Cooldowns",
+        HudSettingsView.GcdTimeline => "GCD Timeline",
         _ => "Food Check",
     };
 

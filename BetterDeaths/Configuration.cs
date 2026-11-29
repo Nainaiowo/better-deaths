@@ -203,6 +203,24 @@ public sealed partial class Configuration : IPluginConfiguration
     public float WtfDigAnalyzerMapSide { get; set; }
 
     public bool ShowDamageMeterWidget { get; set; }
+    public bool ShowGcdTimeline { get; set; }
+    public bool ShowGcdHistoryStrip { get; set; }
+    public bool GcdHistoryLocked { get; set; }
+    public float? GcdHistoryX { get; set; }
+    public float? GcdHistoryY { get; set; }
+    public float GcdHistoryWidth { get; set; } = 540;
+    public int GcdHistoryIconSize { get; set; } = 36;
+    public int GcdHistoryWeaveSize { get; set; } = 24;
+    public bool GcdHistoryShowWeaves { get; set; } = true;
+    public int GcdHistoryBreakSeconds { get; set; } = 5;
+    public int GcdBackgroundTransparency { get; set; } = 35;
+    public bool GcdLocked { get; set; }
+    public float? GcdHudX { get; set; }
+    public float? GcdHudY { get; set; }
+    public float GcdHudWidth { get; set; } = 540;
+    public int GcdHistorySeconds { get; set; } = 5;
+    public int GcdIconSize { get; set; } = 40;
+    public bool GcdShowWeaves { get; set; } = true;
 
     public bool ShowPartyFoodStatus { get; set; }
 

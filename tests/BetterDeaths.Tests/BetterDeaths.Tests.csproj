@@ -47,6 +47,12 @@
     <Compile Include="../../BetterDeaths/OverworldDamageEncounterState.cs" Link="OverworldDamageEncounterState.cs" />
     <Compile Include="../../BetterDeaths/CustomizeLayoutPolicy.cs" Link="CustomizeLayoutPolicy.cs" />
     <Compile Include="../../BetterDeaths/HudLayoutPolicy.cs" Link="HudLayoutPolicy.cs" />
+    <Compile Include="../../BetterDeaths/GcdTimelineHistory.cs" Link="GcdTimelineHistory.cs" />
+    <Compile Include="../../BetterDeaths/GcdHistoryStrip.cs" Link="GcdHistoryStrip.cs" />
+    <Compile Include="../../BetterDeaths/GcdClipTracker.cs" Link="GcdClipTracker.cs" />
+    <Compile Include="../../BetterDeaths/GcdIconLayout.cs" Link="GcdIconLayout.cs" />
+    <Compile Include="../../BetterDeaths/GcdTimelinePalette.cs" Link="GcdTimelinePalette.cs" />
+    <Compile Include="../../BetterDeaths/GcdBuffHistory.cs" Link="GcdBuffHistory.cs" />
     <Compile Include="../../BetterDeaths/TileOrderPolicy.cs" Link="TileOrderPolicy.cs" />
     <Compile Include="../../BetterDeaths/DebugCaptureFileRetention.cs" Link="DebugCaptureFileRetention.cs" />
     <Compile Include="../../BetterDeaths/DebugCaptureFileRecord.cs" Link="DebugCaptureFileRecord.cs" />

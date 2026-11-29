@@ -107,11 +107,15 @@ Name Redaction helps with screenshots and shared display, but local saved pull f
 /bd
 /bdw
 /bdm
+/gcdt
+/gcdh
 /bdr
 /foodcheck
 ```
 
 `/bdw` toggles the Death Window. `/bdm` toggles the DPS Meter widget without stopping capture or resetting the encounter.
+
+`/gcdt` toggles GCD Timeline. `/gcdh` toggles GCD History. Each changes only its own view.
 
 `/bdr` resets the active DPS meter encounter in the overworld, saving the result before starting fresh on the next damage. It is unavailable inside duties and does not delete saved encounters.
 

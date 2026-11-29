@@ -16717,6 +16717,8 @@ public sealed partial class RecapWindow : Window, IDisposable
         DrawSettingsGroupHeader("Appearance", "Window, icon, color, and theme styling.");
         DrawAppearanceSettingsGroup();
 
+        DrawGcdTransparencySetting();
+
         DrawReviewPaneBottomPadding();
     }
 

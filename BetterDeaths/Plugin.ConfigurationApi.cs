@@ -59,6 +59,25 @@ public sealed partial class Plugin
         SaveConfiguration();
     }
 
+    internal void SetShowGcdTimeline(bool open)
+    {
+        if (Configuration.ShowGcdTimeline == open) return;
+        Configuration.ShowGcdTimeline = open;
+        if (!open)
+        {
+            if (!Configuration.ShowGcdHistoryStrip) GcdHistory.SetContext(0, 0, 0);
+            SetGcdBuffContext(default);
+        }
+        SaveConfiguration();
+    }
+
+    internal void SetShowGcdHistoryStrip(bool show)
+    {
+        Configuration.ShowGcdHistoryStrip = show;
+        if (!show && !Configuration.ShowGcdTimeline) GcdHistory.SetContext(0, 0, 0);
+        SaveConfiguration();
+    }
+
     public void SetCurrentPullWidgetBackgroundOpacity(float opacity)
     {
         Configuration.CurrentPullWidgetBackgroundOpacity = Math.Clamp(

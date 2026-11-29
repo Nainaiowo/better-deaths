@@ -1,4 +1,5 @@
 using BetterDeaths.Windows;
+using ActionType = FFXIVClientStructs.FFXIV.Client.Game.ActionType;
 using BetterDeaths.DamageParsing;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
@@ -288,6 +289,17 @@ public sealed partial class Plugin
         ActionEffectHandler.TargetEffects* effects,
         GameObjectId* targetEntityIds)
     {
+        if (GcdHistory.Tracks(casterEntityId) && header != null &&
+            header->ActionType is (byte)ActionType.Action or (byte)ActionType.Item)
+        {
+            var now = GcdTimelineHistory.Now;
+            var inBuffs = false;
+            try { inBuffs = GcdUseHasRaidBuff(casterEntityId, casterPtr, targetEntityIds, header->NumTargets); }
+            catch (Exception ex) { Log.Debug(ex, "Could not read raid buffs for a GCD history action."); }
+            GcdHistory.Finish(casterEntityId, header->ActionId, header->ActionType == (byte)ActionType.Item,
+                now, header->SourceSequence, header->GlobalSequence, inRaidBuffs: inBuffs);
+        }
+
         try
         {
             CapturePartyCooldownAction(casterEntityId, header, effects, targetEntityIds);
@@ -355,6 +367,8 @@ public sealed partial class Plugin
         byte param9)
     {
         RawDeathTargetIdentity? deathTargetIdentity = null;
+        if (category == 15 && GcdHistory.Tracks(entityId))
+            GcdHistory.Finish(entityId, param3, false, GcdTimelineHistory.Now, 0, 0, interrupted: true);
         if (category == ActorControlLoseEffectCategory)
             CaptureTemperaLoss(entityId, param1, param3);
         if (category == ActorControlDeathCategory)

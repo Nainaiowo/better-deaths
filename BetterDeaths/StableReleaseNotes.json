@@ -1,5 +1,22 @@
 [
   {
+    "Version": "1.0.0.78",
+    "Sections": [
+      {
+        "Title": "GCD Timeline and GCD History",
+        "Bullets": [
+          { "Text": "Two optional views for your own actions are now available under HUD > GCD Timeline. Use either one or both together." },
+          { "Text": "GCD Timeline (/gcdt): See your casts, instant actions, and weaves as they happen. Interrupted casts are marked separately.", "Highlight": true },
+          { "Text": "Weave clipping: A thin red line shows exactly how long a weave delayed your next queued GCD. Clean weaves and deliberate pauses don't show a red line." },
+          { "Text": "Raid buff windows: A gold band pulses while at least one raid buff or qualifying boss debuff is active. It stops pulsing when the last effect ends. Hover over the timeline to see which effects were active at that moment." },
+          { "Text": "GCD History (/gcdh): See your recent actions in order, newest on the right. They stay in place while you're idle. Weaves use smaller icons, and an optional divider marks longer pauses.", "Highlight": true },
+          { "Text": "Buffed actions: A pulsing gold strip above a history icon marks an action used under a raid buff or against an enemy with a raid debuff such as Dokumori. The strip stays with the icon after the buff expires." },
+          { "Text": "HUD customization: Both views match your theme, have previews, and sit behind game and plugin windows. Move, resize, or lock each one independently. Adjust icon size and background transparency, hide weaves, or enable Lock and click through to hide the resize handle and let clicks reach the game." }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.77",
     "Sections": [
       {
