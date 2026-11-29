@@ -27,8 +27,8 @@ public sealed partial class RecapWindow
         return gcdPalette.Surface with { W = 1 - Math.Clamp(plugin.Configuration.GcdBackgroundTransparency, 0, 100) / 100f };
     }
 
-    internal float GcdStripHeight() => Math.Max(Math.Clamp(plugin.Configuration.GcdHistoryIconSize, 20, 64),
-        Math.Clamp(plugin.Configuration.GcdHistoryWeaveSize, 12, 48)) + 16;
+    internal float GcdStripHeight() => GcdHistoryStrip.Height(plugin.Configuration.GcdHistoryIconSize,
+        plugin.Configuration.GcdHistoryWeaveSize);
 
     private void DrawGcdHistorySettings()
     {

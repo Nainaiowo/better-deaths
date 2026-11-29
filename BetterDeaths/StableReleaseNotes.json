@@ -1,5 +1,16 @@
 [
   {
+    "Version": "1.0.0.80",
+    "Sections": [
+      {
+        "Title": "GCD History",
+        "Bullets": [
+          { "Text": "Sorry we missed this in the last update. GCD History now has more room above and below the icons, so the gold buff glow stays clear of the window border even at its brightest. Your icon sizes and spacing are unchanged.", "Highlight": true }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.79",
     "Sections": [
       {

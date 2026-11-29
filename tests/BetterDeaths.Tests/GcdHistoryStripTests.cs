@@ -2,6 +2,20 @@ namespace BetterDeaths.Tests;
 
 public sealed class GcdHistoryStripTests
 {
+    [Fact]
+    public void PeakBuffGlowClearsTheWindowEdgeAtEveryIconSize()
+    {
+        for (var gcd = 20; gcd <= 64; gcd++)
+        for (var weave = 12; weave <= 48; weave++)
+        {
+            var height = GcdHistoryStrip.Height(gcd, weave);
+            var top = (height - Math.Max(gcd, weave)) / 2f;
+            // The strip sits 2 px above the icon and its halo reaches another 6 px.
+            Assert.True(top - 2 - 6 >= 6);
+            Assert.Equal(top, height - (top + Math.Max(gcd, weave)));
+        }
+    }
+
     private static GcdEvent Action(uint id, double time, GcdOutcome outcome = GcdOutcome.Confirmed) =>
         new(id, false, time, time, outcome);
 

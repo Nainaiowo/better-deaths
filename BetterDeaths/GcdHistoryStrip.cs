@@ -6,6 +6,10 @@ internal readonly record struct GcdStripSlot(string Name, uint Icon, bool Weave,
 
 internal static class GcdHistoryStrip
 {
+    private const int VerticalPadding = 14;
+    internal static int Height(int gcdSize, int weaveSize) =>
+        Math.Max(Math.Clamp(gcdSize, 20, 64), Math.Clamp(weaveSize, 12, 48)) + 2 * VerticalPadding;
+
     // Pack by action order, not elapsed time. Only the arrival of another action
     // should move existing icons. Divider belongs between the two visible actions.
     internal static int Layout(ReadOnlySpan<GcdEvent> events, Span<GcdStripSlot> slots,
