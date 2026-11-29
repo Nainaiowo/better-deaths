@@ -36,21 +36,24 @@ public sealed partial class Plugin
             var manager = character->GetStatusManager();
             if (manager == null || manager->Owner != character) return false;
             foreach (ref readonly var status in manager->Status)
-                if (status.StatusId != 0 && new GcdBuff(status.StatusId, enemy).ActiveForHistory(status.RemainingTime)) return true;
+                if (status.StatusId != 0 && new GcdBuff(status.StatusId, enemy).IsActiveRaidBuff(status.RemainingTime)) return true;
             return false;
         }
     }
     private (uint Player, uint Zone, uint Job) gcdBuffContext;
     private readonly HashSet<uint> gcdSeenTargets = [];
     private readonly HashSet<uint> gcdPreviousTargets = [];
-    private readonly Dictionary<uint, (byte Category, string Name, uint Icon)> gcdStatusMetadata = [];
+    private readonly Dictionary<uint, (string Name, uint Icon)> gcdStatusMetadata = [];
     private double nextGcdBuffSample;
+    private readonly record struct ClipTraceIds(uint QueuedButton, uint AdjustedButton, uint WaitingGcd,
+        bool Recasting, uint RecastAction, uint CastAction, ushort UseSequence, bool AnimationLocked, bool HasRawQueue);
+    private ClipTraceIds? lastClipTrace;
 
-    internal (byte Category, string Name, uint Icon) GcdStatusMetadata(uint id)
+    internal (string Name, uint Icon) GcdStatusMetadata(uint id)
     {
         if (!gcdStatusMetadata.TryGetValue(id, out var value))
             gcdStatusMetadata[id] = value = DataManager.GetExcelSheet<Lumina.Excel.Sheets.Status>().GetRowOrDefault(id) is { } row
-                ? (row.StatusCategory, row.Name.ToString(), row.Icon) : ((byte)0, string.Empty, 0u);
+                ? (row.Name.ToString(), row.Icon) : (string.Empty, 0u);
         return value;
     }
 
@@ -58,6 +61,7 @@ public sealed partial class Plugin
     {
         if (gcdBuffContext == context) return;
         gcdBuffContext = context;
+        lastClipTrace = null;
         GcdBuffs.Clear();
         gcdClips?.Reset(clearHistory: true);
         gcdSeenTargets.Clear();
@@ -119,11 +123,7 @@ public sealed partial class Plugin
             {
                 var s = statuses[i];
                 if (s == null || s.StatusId == 0) continue;
-                var key = new GcdBuff(s.StatusId, enemy);
-                var meta = GcdStatusMetadata(key.Id);
-                if (!key.Burst && meta.Category != (enemy ? 2 : 1)) continue;
-                var left = s.RemainingTime;
-                GcdBuffs.Observe(key, left > 0 && float.IsFinite(left) ? now + left : double.PositiveInfinity);
+                GcdBuffs.Observe(new(s.StatusId, enemy), now, s.RemainingTime);
             }
         }
     }
@@ -150,16 +150,32 @@ public sealed partial class Plugin
         var recasting = group->IsActive && group->Elapsed < group->Total;
         uint waiting = 0;
         var target = manager->QueuedTargetId.Id;
-        if (!recasting && !player.IsCasting && manager->ActionQueued && manager->QueuedActionType == ActionType.Action)
+        var queued = manager->ActionQueued && manager->QueuedActionType == ActionType.Action ? manager->QueuedActionId : 0;
+        var trace = gcdBuffContext.Job is 30 or 37 && Configuration.DebugLogEnabled &&
+            Configuration.DebugSaveToFileEnabled && !debugCaptureFrozen;
+        var adjusted = queued != 0 && (trace || (!recasting && !player.IsCasting))
+            ? manager->GetAdjustedActionId(queued) : 0;
+        if (!recasting && !player.IsCasting && adjusted != 0)
         {
-            var id = manager->GetAdjustedActionId(manager->QueuedActionId);
-            if (id != 0 && (manager->GetRecastGroup((int)ActionType.Action, id) == SharedGcdGroup ||
-                manager->GetAdditionalRecastGroup(ActionType.Action, id) == SharedGcdGroup) &&
-                manager->IsActionOffCooldown(ActionType.Action, id) &&
-                manager->GetActionStatus(ActionType.Action, id, target, false, false) == 0)
-                waiting = id;
+            if ((manager->GetRecastGroup((int)ActionType.Action, adjusted) == SharedGcdGroup ||
+                manager->GetAdditionalRecastGroup(ActionType.Action, adjusted) == SharedGcdGroup) &&
+                manager->IsActionOffCooldown(ActionType.Action, adjusted) &&
+                manager->GetActionStatus(ActionType.Action, adjusted, target, false, false) == 0)
+                waiting = adjusted;
         }
-        gcdClips.Observe(new(now, recasting, group->ActionId, player.IsCasting ? player.CastActionId : 0,
-            waiting, target, manager->LastUsedActionSequence, manager->AnimationLock));
+        var sample = new GcdClipSample(now, recasting, group->ActionId, player.IsCasting ? player.CastActionId : 0,
+            waiting, target, manager->LastUsedActionSequence, manager->AnimationLock, manager->ActionQueued);
+        gcdClips.Observe(sample);
+        if (trace)
+        {
+            var ids = new ClipTraceIds(queued, adjusted, waiting, recasting, sample.RecastAction,
+                sample.Cast, sample.LastUse, sample.LockLeft > 0, sample.HasRawQueue);
+            if (lastClipTrace != ids)
+                QueueDebugCaptureRecord(gcdBuffContext.Job == 30 ? "NinjaGcdClip" : "GcdClipTrace",
+                    new { Time = now, gcdBuffContext.Job, Actions = ids, sample.LockLeft,
+                        RecastElapsed = group->Elapsed, RecastTotal = group->Total });
+            lastClipTrace = ids;
+        }
+        else lastClipTrace = null;
     }
 }

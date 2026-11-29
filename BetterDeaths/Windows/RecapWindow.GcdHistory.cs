@@ -16,13 +16,6 @@ public sealed partial class RecapWindow
                 InRaidBuffs: !a.Interrupted && a.Start + a.Cast is >= 2 and < 11));
     }
 
-    private static (uint Gold, uint Glow) GcdGoldPulse(double now)
-    {
-        var pulse = (float)(.5 + .5 * Math.Cos(now * Math.Tau / 2));
-        return (ImGui.ColorConvertFloat4ToU32(Vector4.Lerp(new(.92f, .62f, .15f, 1), new(1, .90f, .50f, 1), pulse)),
-            ImGui.ColorConvertFloat4ToU32(new Vector4(1f, .73f, .18f, .10f + .24f * pulse)));
-    }
-
     private Vector4 GcdHudSurface()
     {
         var theme = BetterDeathsThemeCatalog.GetTheme(plugin.Configuration);
@@ -35,7 +28,7 @@ public sealed partial class RecapWindow
     }
 
     internal float GcdStripHeight() => Math.Max(Math.Clamp(plugin.Configuration.GcdHistoryIconSize, 20, 64),
-        plugin.Configuration.GcdHistoryShowWeaves ? Math.Clamp(plugin.Configuration.GcdHistoryWeaveSize, 12, 48) : 0) + 12;
+        Math.Clamp(plugin.Configuration.GcdHistoryWeaveSize, 12, 48)) + 16;
 
     private void DrawGcdHistorySettings()
     {
@@ -50,16 +43,11 @@ public sealed partial class RecapWindow
         ImGui.TextUnformatted("Preview");
         DrawGcdStrip(null);
         var size = c.GcdHistoryIconSize;
-        if (ImGui.SliderInt("GCD icon size##HistoryStrip", ref size, 20, 64, "%d px", ImGuiSliderFlags.AlwaysClamp)) c.GcdHistoryIconSize = size;
+        if (ImGui.SliderInt("GCD icon size (spells and weaponskills)##HistoryStrip", ref size, 20, 64, "%d px", ImGuiSliderFlags.AlwaysClamp)) c.GcdHistoryIconSize = size;
         if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
-        var weaves = c.GcdHistoryShowWeaves;
-        if (DrawThemedCheckbox("Show weaves##HistoryStrip", ref weaves)) { c.GcdHistoryShowWeaves = weaves; plugin.SaveConfiguration(); }
-        if (weaves)
-        {
-            var ws = c.GcdHistoryWeaveSize;
-            if (ImGui.SliderInt("Weave icon size##HistoryStrip", ref ws, 12, 48, "%d px", ImGuiSliderFlags.AlwaysClamp)) c.GcdHistoryWeaveSize = ws;
-            if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
-        }
+        var ws = c.GcdHistoryWeaveSize;
+        if (ImGui.SliderInt("Weave icon size (off-GCD abilities and items)##HistoryStrip", ref ws, 12, 48, "%d px", ImGuiSliderFlags.AlwaysClamp)) c.GcdHistoryWeaveSize = ws;
+        if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
         var gap = c.GcdHistoryBreakSeconds;
         if (ImGui.SliderInt("Pause divider##HistoryStrip", ref gap, 0, 30, gap == 0 ? "Off" : "%d s", ImGuiSliderFlags.AlwaysClamp)) c.GcdHistoryBreakSeconds = gap;
         if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
@@ -73,21 +61,16 @@ public sealed partial class RecapWindow
         var origin = hud == null ? ImGui.GetCursorScreenPos() : Vector2.Zero;
         var bounds = origin + new Vector2(Math.Max(1, width), height);
         var surface = GcdHudSurface();
-        var draw = hud == null ? ImGui.GetWindowDrawList() : default;
-        if (hud == null)
-        {
-            ImGui.Dummy(bounds - origin);
-            draw.AddRectFilled(origin, bounds, ImGui.ColorConvertFloat4ToU32(surface), 4);
-        }
-        else hud.SetBackground(surface);
+        var draw = hud?.DrawList ?? ImGui.GetWindowDrawList();
+        if (hud == null) ImGui.Dummy(bounds - origin);
+        draw.AddRectFilled(origin, bounds, ImGui.ColorConvertFloat4ToU32(surface), 4);
         var canHover = hud?.CanInspect() ?? (ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(origin, bounds));
-        var mouse = ImGui.GetMousePos();
-        if (hud != null) mouse -= ImGui.GetMainViewport().Pos + hud.ScreenPosition;
+        var mouse = hud == null ? ImGui.GetMousePos() : hud.MousePosition - hud.ScreenPosition;
         var count = hud == null ? StripExample.Events.Length : plugin.GcdHistory.CopyTo(liveGcdEvents);
         var slots = GcdHistoryStrip.Layout((hud == null ? StripExample.Events : liveGcdEvents).AsSpan(0, count), gcdStripSlots,
             stripMetadata ??= GcdMetadata, width, Math.Clamp(c.GcdHistoryIconSize, 20, 64),
-            Math.Clamp(c.GcdHistoryWeaveSize, 12, 48), c.GcdHistoryShowWeaves, Math.Clamp(c.GcdHistoryBreakSeconds, 0, 30));
-        var (gold, glow) = GcdGoldPulse(hud == null ? gcdDemoTime : GcdTimelineHistory.Now);
+            Math.Clamp(c.GcdHistoryWeaveSize, 12, 48), Math.Clamp(c.GcdHistoryBreakSeconds, 0, 30));
+        var gold = GcdBarGlow(hud == null ? gcdDemoTime : GcdTimelineHistory.Now);
         for (var i = 0; i < slots; i++)
         {
             var s = gcdStripSlots[i];
@@ -97,39 +80,18 @@ public sealed partial class RecapWindow
                 var a = origin + new Vector2(s.Divider, 5);
                 var b = a + new Vector2(1, height - 10);
                 var color = ImGui.ColorConvertFloat4ToU32(gcdPalette.Tick);
-                if (hud == null) draw.AddRectFilled(a, b, color);
-                else hud.Rect(a, b, color);
+                draw.AddRectFilled(a, b, color);
             }
-            if (hud != null)
-            {
-                if (!hud.Icon(s.Icon, pos, s.Size)) continue;
-            }
-            else
-            {
-                if (!gcdTextures.TryGetValue(s.Icon, out var tex))
-                    gcdTextures[s.Icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(s.Icon));
-                if (tex.GetWrapOrDefault() is { } wrap)
-                {
-                    var art = GcdIconLayout.FitArtwork(wrap.Size, s.Size);
-                    var first = pos + (new Vector2(s.Size) - art) / 2;
-                    draw.AddImage(wrap.Handle, first, first + art);
-                }
-                else continue;
-            }
+            if (!gcdTextures.TryGetValue(s.Icon, out var tex))
+                gcdTextures[s.Icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(s.Icon));
+            if (tex.GetWrapOrDefault() is not { } wrap) continue;
+            var art = GcdIconLayout.FitArtwork(wrap.Size, s.Size);
+            var first = pos + (new Vector2(s.Size) - art) / 2;
+            draw.AddImage(wrap.Handle, first, first + art);
             if (s.InRaidBuffs)
-            {
-                var top = pos - new Vector2(0, 4);
-                var bottom = top + new Vector2(s.Size, 2);
-                GoldRect(top - Vector2.UnitY, bottom + Vector2.UnitY, glow);
-                GoldRect(top, bottom, gold);
-            }
+                DrawGcdGlow(draw, pos.X, pos.X + s.Size, pos.Y - 2, gold);
             if (canHover && mouse.X >= pos.X && mouse.X < pos.X + s.Size && mouse.Y >= pos.Y && mouse.Y < pos.Y + s.Size)
                 SetThemedTooltip(s.Name + (s.Weave ? " (weave)" : " (GCD)") + (s.InRaidBuffs ? "\nDuring raid buffs" : ""));
-        }
-        void GoldRect(Vector2 a, Vector2 b, uint color)
-        {
-            if (hud == null) draw.AddRectFilled(a, b, color);
-            else hud.Rect(a, b, color);
         }
     }
 }

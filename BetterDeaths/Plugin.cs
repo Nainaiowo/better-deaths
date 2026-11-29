@@ -1,6 +1,7 @@
 using BetterDeaths.DamageParsing;
 using BetterDeaths.PartyCooldowns;
 using BetterDeaths.Windows;
+using ContentDirector = FFXIVClientStructs.FFXIV.Client.Game.InstanceContent.ContentDirector;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.Command;
@@ -514,7 +515,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private Hook<ActionEffectHandler.Delegates.Receive>? actionEffectHook;
     private Hook<ProcessPacketEffectResultDelegate>? effectResultHook;
     private Hook<ProcessPacketActorControlDelegate>? actorControlHook;
-    private Hook<ProcessMapEffectDelegate>? mapEffectHook;
+    private Hook<ContentDirector.Delegates.ApplyMapEffect>? mapEffectHook;
     private DateTime? pullStartedAtUtc;
     private DateTime? lastInCombatAtUtc;
     private float lastKnownPullElapsedSeconds;
@@ -721,7 +722,7 @@ public sealed partial class Plugin : IDalamudPlugin
 
         try
         {
-            mapEffectHook = GameInteropProvider.HookFromSignature<ProcessMapEffectDelegate>(
+            mapEffectHook = GameInteropProvider.HookFromSignature<ContentDirector.Delegates.ApplyMapEffect>(
                 MapEffectSignature,
                 OnProcessMapEffect);
             mapEffectHook.Enable();
@@ -800,8 +801,7 @@ public sealed partial class Plugin : IDalamudPlugin
         PluginInterface.UiBuilder.OpenMainUi -= OpenMainUi;
         PluginInterface.UiBuilder.Draw -= DrawUi;
         Framework.Update -= OnFrameworkUpdate;
-        if (gcdTimelineWindow.HasNativeResources)
-            Framework.RunOnFrameworkThread(gcdTimelineWindow.Dispose).GetAwaiter().GetResult();
+        Framework.RunOnFrameworkThread(gcdTimelineWindow.Dispose).GetAwaiter().GetResult();
         UnregisterAddonInspectorLifecycleListeners();
         ChatGui.LogMessage -= OnLogMessage;
         ChatGui.ChatMessage -= OnChatMessage;
@@ -841,6 +841,7 @@ public sealed partial class Plugin : IDalamudPlugin
 
     private void DrawUi()
     {
+        if (disposing) return;
         deathRecapPopupWindow.RefreshVisibility();
         windowSystem.Draw();
         gcdTimelineWindow.Draw();

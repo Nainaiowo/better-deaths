@@ -265,8 +265,6 @@ public sealed partial class Plugin
 
     private delegate void ProcessPacketEffectResultDelegate(uint targetId, IntPtr actionIntegrityData, byte isReplay);
 
-    private delegate long ProcessMapEffectDelegate(long a1, uint index, ushort stateLow, ushort stateHigh);
-
     private delegate void ProcessPacketActorControlDelegate(
         uint entityId,
         uint category,
@@ -336,9 +334,9 @@ public sealed partial class Plugin
         }
     }
 
-    private long OnProcessMapEffect(long a1, uint index, ushort stateLow, ushort stateHigh)
+    private unsafe void OnProcessMapEffect(FFXIVClientStructs.FFXIV.Client.Game.InstanceContent.ContentDirector* director, uint index, ushort stateLow, ushort stateHigh)
     {
-        var result = mapEffectHook?.Original(a1, index, stateLow, stateHigh) ?? 0;
+        mapEffectHook!.Original(director, index, stateLow, stateHigh);
 
         try
         {
@@ -349,7 +347,6 @@ public sealed partial class Plugin
             Log.Debug(ex, "Could not process Better Deaths MapEffect packet.");
         }
 
-        return result;
     }
 
     private void OnProcessPacketActorControl(

@@ -1,262 +1,223 @@
 using System;
-using System.Collections.Generic;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Interface.Textures.TextureWraps;
 using FFXIVClientStructs.FFXIV.Component.GUI;
-using KamiToolKit;
-using KamiToolKit.Enums;
-using KamiToolKit.Nodes;
-using KamiToolKit.UiOverlay;
-using KamiToolKit.BaseTypes;
 
 namespace BetterDeaths.Windows;
 
-// The preview is ImGui. The live lane is native so the game, not an ImGui focus
-// flag, decides which inventory windows, tooltips and HUD elements cover it.
-internal sealed class GcdTimelineWindow(Plugin plugin, RecapWindow recap) : IDisposable
+internal sealed unsafe class GcdTimelineWindow(Plugin plugin, RecapWindow recap) : IDisposable
 {
-    private OverlayController? controller;
-    private GcdHudNode? hud, history;
-    private bool initialized, failed;
-    internal bool HasNativeResources => initialized;
+    // Use the game's HUD, not a plugin-owned AtkUnitBase with managed draw/finalizer callbacks.
+    private const string Host = "NamePlate";
+    private readonly GcdHudSession<GcdHudNode> session = new((address, strip) => new(plugin, address, strip));
+    private bool listening, failed;
 
     internal void Draw()
     {
-        var c = plugin.Configuration;
-        if ((!c.ShowGcdTimeline && !c.ShowGcdHistoryStrip) || !Plugin.ClientState.IsLoggedIn || Plugin.ClientState.IsPvP)
-        {
-            Hide();
-            return;
-        }
         if (failed) return;
+        var c = plugin.Configuration;
+        if (!listening && !c.ShowGcdTimeline && !c.ShowGcdHistoryStrip) return;
         try
         {
-            if (controller == null)
+            if (!listening)
             {
-                if (Plugin.GameGui.GetAddonByName("NamePlate").Address == 0) return;
-                var logLevel = Plugin.Log.MinimumLogLevel;
-                try { KamiToolKitLibrary.Initialize(Plugin.PluginInterface); }
-                finally { Plugin.Log.MinimumLogLevel = logLevel; }
-                initialized = true;
-                controller = new OverlayController();
+                listening = true;
+                foreach (var e in new[] { AddonEvent.PostSetup, AddonEvent.PreFinalize, AddonEvent.PreUpdate })
+                    Plugin.AddonLifecycle.RegisterListener(e, Host, OnHost);
             }
-            if (c.ShowGcdTimeline)
+            var address = Plugin.GameGui.GetAddonByName(Host).Address;
+            var host = (AtkUnitBase*)address;
+            if (host == null || !host->IsReady || host->RootNode == null) return;
+            var show = Plugin.ClientState.IsLoggedIn && !Plugin.ClientState.IsPvP && host->IsVisible;
+            if (!session.Sync(address, show && c.ShowGcdTimeline, show && c.ShowGcdHistoryStrip)) return;
+            if (session.Timeline is { } lane)
             {
-                hud ??= Create(false);
-                hud.BeginFrame(recap.GcdLaneHeight());
-                recap.DrawGcdLane(true, hud);
-                hud.EndFrame();
+                lane.BeginFrame(recap.GcdLaneHeight());
+                recap.DrawGcdLane(true, lane);
+                lane.EndFrame();
             }
-            else if (hud != null) hud.IsVisible = false;
-            if (c.ShowGcdHistoryStrip)
+            if (session.History is { } strip)
             {
-                history ??= Create(true);
-                history.BeginFrame(recap.GcdStripHeight());
-                recap.DrawGcdStrip(history);
-                history.EndFrame();
+                strip.BeginFrame(recap.GcdStripHeight());
+                recap.DrawGcdStrip(strip);
+                strip.EndFrame();
             }
-            else if (history != null) history.IsVisible = false;
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
             failed = true;
-            Hide();
-            Plugin.Log.Error(ex, "Could not draw the native GCD Timeline.");
+            Plugin.Log.Error(error, "Stopped rendering GCD views; no fallback overlay will be created.");
+            // PreFinalize still owns cleanup if the host is already going away.
+            var address = Plugin.GameGui.GetAddonByName(Host).Address;
+            if (address != 0) session.FinalizeHost(address);
         }
     }
 
-    private GcdHudNode Create(bool strip)
+    private void OnHost(AddonEvent e, AddonArgs args)
     {
-        var node = new GcdHudNode(plugin, strip);
-        controller!.AddNode(node);
-        return node;
-    }
-
-    private void Hide()
-    {
-        if (hud != null) hud.IsVisible = false;
-        if (history != null) history.IsVisible = false;
+        if (e == AddonEvent.PreFinalize) session.FinalizeHost(args.Addon.Address);
+        else if (e == AddonEvent.PostSetup) session.Setup(args.Addon.Address);
+        else if (session.Owns(args.Addon.Address))
+        {
+            session.Timeline?.HideIfDrawSuspended();
+            session.History?.HideIfDrawSuspended();
+        }
     }
 
     public void Dispose()
     {
-        if (hud != null) controller?.RemoveNode(hud);
-        if (history != null) controller?.RemoveNode(history);
-        controller?.Dispose();
-        if (initialized) KamiToolKitLibrary.Dispose();
-        hud = null;
-        history = null;
-        controller = null;
+        if (listening) Plugin.AddonLifecycle.UnregisterListener(OnHost);
+        listening = false;
+        session.Dispose();
     }
 }
 
-internal sealed class GcdHudNode : OverlayNode
+internal sealed unsafe class GcdHudNode : IDisposable
 {
-    public override OverlayLayer OverlayLayer => OverlayLayer.Background;
     private readonly Plugin plugin;
-    private readonly ColorImageNode background = new();
-    private readonly ResNode shapes = new(), images = new(), annotations = new();
-    private readonly List<ColorImageNode> bars = [], strokes = [];
-    private readonly List<IconImageNode> icons = [];
-    private readonly List<TextNode> labels = [];
-    private readonly List<string> labelValues = [];
-    private int bar, stroke, icon, label;
-    private bool? editable;
-    private double lastDrawn;
+    private readonly bool strip;
+    private readonly GcdHudImage image;
+    private readonly GcdHudPlacement drag = new();
+    private readonly IDrawListTextureWrap surface;
+    internal ImDrawListPtr DrawList { get; private set; }
+    private GcdPlacement placement;
+    private float height;
+    private bool editable, disposed;
+    private double lastDraw;
+    internal float Width => placement.Width;
+    internal Vector2 ScreenPosition => placement.Position;
+    internal Vector2 MousePosition { get; private set; }
+    private bool canInspect;
 
-    private readonly bool historyStrip;
-
-    internal GcdHudNode(Plugin plugin, bool historyStrip)
+    internal GcdHudNode(Plugin plugin, nint host, bool strip)
     {
         this.plugin = plugin;
-        this.historyStrip = historyStrip;
+        this.strip = strip;
         var c = plugin.Configuration;
         var screen = ImGui.GetMainViewport().Size;
-        var savedWidth = historyStrip ? c.GcdHistoryWidth : c.GcdHudWidth;
-        var width = float.IsFinite(savedWidth) ? Math.Clamp(savedWidth, 180, Math.Max(180, screen.X)) : 540;
-        Size = new(width, 140);
-        Position = new(Math.Clamp((historyStrip ? c.GcdHistoryX : c.GcdHudX) ?? (screen.X - width) / 2, 0, Math.Max(0, screen.X - width)),
-            Math.Clamp((historyStrip ? c.GcdHistoryY : c.GcdHudY) ?? (screen.Y * .65f + (historyStrip ? 150 : 0)), 0, Math.Max(0, screen.Y - (historyStrip ? 64 : Height))));
-        background.AttachNode(this);
-        shapes.AttachNode(this);
-        images.AttachNode(this);
-        annotations.AttachNode(this);
-        OnEditComplete = _ =>
+        var width = Math.Clamp(strip ? c.GcdHistoryWidth : c.GcdHudWidth, GcdHudPlacement.MinWidth, Math.Max(screen.X, GcdHudPlacement.MinWidth));
+        placement = new(new((strip ? c.GcdHistoryX : c.GcdHudX) ?? (screen.X - width) / 2,
+            (strip ? c.GcdHistoryY : c.GcdHudY) ?? screen.Y * .65f + (strip ? 150 : 0)), width);
+        surface = Plugin.TextureProvider.CreateDrawListTexture(strip ? "Better Deaths GCD History" : "Better Deaths GCD Timeline");
+        try
         {
-            if (historyStrip) (c.GcdHistoryX, c.GcdHistoryY, c.GcdHistoryWidth) = (Position.X, Position.Y, Width);
-            else (c.GcdHudX, c.GcdHudY, c.GcdHudWidth) = (Position.X, Position.Y, Width);
-            plugin.SaveConfiguration();
-        };
-    }
-
-    protected override void OnUpdate()
-    {
-        // Dalamud can suspend Draw while the game HUD is still alive.
-        if (GcdTimelineHistory.Now - lastDrawn > .5) IsVisible = false;
-    }
-
-    internal void BeginFrame(float height)
-    {
-        lastDrawn = GcdTimelineHistory.Now;
-        IsVisible = true;
-        var width = Math.Clamp(Width, 180, Math.Max(180, ImGui.GetMainViewport().Size.X));
-        if (Width != width || Height != MathF.Round(height)) Size = new(width, MathF.Round(height));
-        var canEdit = !(historyStrip ? plugin.Configuration.GcdHistoryLocked : plugin.Configuration.GcdLocked);
-        if (editable != canEdit)
-        {
-            EnableMoving = canEdit;
-            EnableResizing = canEdit;
-            editable = canEdit;
+            DrawList = ImGui.GetBackgroundDrawList().CloneOutput();
+            image = new GcdHudImage((AtkUnitBase*)host);
         }
-        background.Size = Size;
-        bar = stroke = icon = label = 0;
+        catch
+        {
+            if (DrawList.Handle != null) DrawList.Destroy();
+            surface.Dispose();
+            throw;
+        }
     }
 
-    internal void SetBackground(Vector4 color) => background.Color = color;
-
-    internal unsafe bool CanInspect()
+    internal void BeginFrame(float h)
     {
-        if (editable != true || ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow)) return false;
-        var stage = AtkStage.Instance();
-        var intersect = stage == null ? null : stage->AtkCollisionManager->IntersectingCollisionNode;
-        if (intersect == null) return false;
-        for (var node = (AtkResNode*)intersect; node != null; node = node->ParentNode)
-            if (node == (AtkResNode*)this) return true;
-        return false;
+        height = MathF.Ceiling(h);
+        lastDraw = GcdTimelineHistory.Now;
+        var viewport = ImGui.GetMainViewport();
+        editable = !(strip ? plugin.Configuration.GcdHistoryLocked : plugin.Configuration.GcdLocked);
+        var width = float.IsFinite(Width) ? Math.Clamp(Width, 180, Math.Max(180, viewport.Size.X)) : 540;
+        var p = ScreenPosition;
+        if (!float.IsFinite(p.X) || !float.IsFinite(p.Y)) p = Vector2.Zero;
+        placement = new(Vector2.Clamp(p, Vector2.Zero, Vector2.Max(Vector2.Zero, viewport.Size - new Vector2(width, height))), width);
+        MousePosition = ImGui.GetMousePos() - viewport.Pos;
+        canInspect = false;
+        if (editable) DrawInputSurface(viewport);
+        else FinishDrag();
+        DrawList._ResetForNewFrame();
+        DrawList.PushTextureID(ImGui.GetFontTexIdWhitePixel());
+        DrawList.PushClipRect(Vector2.Zero, new(Width, height));
+    }
+
+    private void DrawInputSurface(ImGuiViewportPtr viewport)
+    {
+        // Native hit testing protects game windows; ImGui owns the press and movement end to end.
+        var ownsPoint = ImGui.IsMousePosValid() && PointerInside() && image.OwnsHit(MousePosition);
+        var flags = ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoSavedSettings |
+            ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoMove |
+            ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoBringToFrontOnFocus;
+        if (!ownsPoint && !drag.Active) flags |= ImGuiWindowFlags.NoMouseInputs;
+        var size = new Vector2(Width, height);
+        ImGui.SetNextWindowViewport(viewport.ID);
+        ImGui.SetNextWindowPos(viewport.Pos + ScreenPosition);
+        ImGui.SetNextWindowSize(size);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        try
+        {
+            var open = ImGui.Begin(strip ? "###BDGcdHistoryInput" : "###BDGcdTimelineInput", flags);
+            try
+            {
+                if (!open) { FinishDrag(); return; }
+                if (ImGui.IsWindowAppearing()) ImGuiP.BringWindowToDisplayBack(ImGuiP.GetCurrentWindow());
+                ImGui.InvisibleButton("##Drag", size);
+                canInspect = ownsPoint && ImGui.IsItemHovered();
+                if (ImGui.IsItemActivated() && ownsPoint)
+                {
+                    FinishDrag();
+                    drag.Press(placement, height, MousePosition - ScreenPosition, MousePosition, true, true, false);
+                }
+                if (!ImGui.IsItemActive() || !ImGui.IsMousePosValid()) FinishDrag();
+                else if (drag.Active) placement = drag.Update(MousePosition, viewport.Size, height);
+            }
+            finally { ImGui.End(); }
+        }
+        finally { ImGui.PopStyleVar(); }
+    }
+    private bool PointerInside() => MousePosition.X >= ScreenPosition.X && MousePosition.X < ScreenPosition.X + Width &&
+        MousePosition.Y >= ScreenPosition.Y && MousePosition.Y < ScreenPosition.Y + height;
+    internal bool CanInspect() => canInspect;
+    internal void HideIfDrawSuspended()
+    {
+        if (GcdTimelineHistory.Now - lastDraw <= .5) return;
+        image.Hide();
+        FinishDrag();
     }
 
     internal void EndFrame()
     {
-        if (editable == true)
+        var size = new Vector2(Width, height);
+        var accent = BetterDeathsThemeCatalog.GetTheme(plugin.Configuration).ModernAccentColor;
+        var color = ImGui.ColorConvertFloat4ToU32(Vector4.Lerp(accent, Vector4.One, editable ? .38f : .12f)
+            with { W = editable ? .92f : .48f });
+        DrawList.AddRect(Vector2.One, size - Vector2.One, color, 3, ImDrawFlags.None, editable ? 2 : 1);
+        if (editable)
         {
-            var corner = Size - new Vector2(3);
-            for (var n = 4; n <= 12; n += 4)
-                Line(corner - new Vector2(n, 0), corner - new Vector2(0, n), 0xffbfbfbf, 1);
+            var corner = size - new Vector2(3);
+            for (var n = 4; n <= 12; n += 4) DrawList.AddLine(corner - new Vector2(n, 0), corner - new Vector2(0, n), color);
         }
-        HideUnused(bars, bar);
-        HideUnused(strokes, stroke);
-        HideUnused(icons, icon);
-        HideUnused(labels, label);
+        DrawList.PopClipRect();
+        DrawList.PopTextureID();
+        // Bucket dimensions so dragging the corner doesn't allocate GPU textures at every pixel.
+        var capacity = new Vector2(MathF.Ceiling(Width / 64) * 64, MathF.Ceiling(height / 16) * 16);
+        if (surface.Size != capacity) surface.Size = capacity;
+        surface.Draw(DrawList, Vector2.Zero, Vector2.One);
+        image.Show(surface, ScreenPosition, size, editable);
     }
 
-    internal void Rect(Vector2 lo, Vector2 hi, uint color)
+    private void FinishDrag()
     {
-        lo = Vector2.Max(lo, Vector2.Zero);
-        hi = Vector2.Min(hi, Size);
-        if (hi.X <= lo.X || hi.Y <= lo.Y) return;
-        var node = Take(bars, ref bar, shapes);
-        node.Rotation = 0;
-        node.Position = lo;
-        node.Size = Vector2.Max(hi - lo, Vector2.One);
-        node.Color = ImGui.ColorConvertU32ToFloat4(color);
+        if (!drag.Finish(placement)) return;
+        var c = plugin.Configuration;
+        if (strip) (c.GcdHistoryX, c.GcdHistoryY, c.GcdHistoryWidth) = (ScreenPosition.X, ScreenPosition.Y, Width);
+        else (c.GcdHudX, c.GcdHudY, c.GcdHudWidth) = (ScreenPosition.X, ScreenPosition.Y, Width);
+        plugin.SaveConfiguration();
     }
 
-    internal void Line(Vector2 a, Vector2 b, uint color, float thickness)
+    public void Dispose()
     {
-        if (a.X == b.X) { Rect(a, b + new Vector2(thickness, 0), color); return; }
-        if (a.Y == b.Y) { Rect(a, b + new Vector2(0, thickness), color); return; }
-        var delta = b - a;
-        var from = Math.Clamp((0 - a.X) / delta.X, 0, 1);
-        var to = Math.Clamp((Width - a.X) / delta.X, 0, 1);
-        if (to <= from) return;
-        var node = Take(strokes, ref stroke, annotations);
-        node.Position = a + delta * from;
-        node.Size = new(Math.Max(1, delta.Length() * (to - from)), thickness);
-        node.Rotation = MathF.Atan2(delta.Y, delta.X);
-        node.Color = ImGui.ColorConvertU32ToFloat4(color);
-    }
-
-    internal bool Icon(uint id, Vector2 pos, float size)
-    {
-        var node = Take(icons, ref icon, images);
-        node.IconId = id;
-        var texture = node.ActualTextureSize;
-        var artwork = GcdIconLayout.FitArtwork(texture, size);
-        if (artwork == Vector2.Zero)
+        if (disposed) return;
+        disposed = true;
+        try { FinishDrag(); }
+        finally
         {
-            node.IsVisible = false;
-            return false;
+            image.Dispose();
+            DrawList.Destroy();
+            surface.Dispose();
         }
-        node.FitTexture = true;
-        node.TextureSize = texture;
-        node.Size = artwork;
-        node.Position = pos + (new Vector2(size) - artwork) * .5f;
-        return true;
-    }
-
-    internal void Text(Vector2 pos, uint color, string value)
-    {
-        var node = Take(labels, ref label, annotations);
-        node.Position = pos;
-        node.TextColor = ImGui.ColorConvertU32ToFloat4(color);
-        if (labelValues.Count < label)
-        {
-            labelValues.Add(string.Empty);
-            node.Size = new(64, 18);
-            node.FontSize = 13;
-        }
-        if (labelValues[label - 1] != value)
-        {
-            labelValues[label - 1] = value;
-            node.String = value;
-        }
-    }
-
-    private static T Take<T>(List<T> pool, ref int count, ResNode parent) where T : NodeBase, new()
-    {
-        if (count == pool.Count)
-        {
-            var created = new T();
-            created.AttachNode(parent);
-            pool.Add(created);
-        }
-        var node = pool[count++];
-        node.IsVisible = true;
-        return node;
-    }
-
-    private static void HideUnused<T>(List<T> pool, int used) where T : NodeBase
-    {
-        for (var i = used; i < pool.Count; i++) pool[i].IsVisible = false;
     }
 }

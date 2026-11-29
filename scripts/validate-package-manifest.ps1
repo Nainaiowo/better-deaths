@@ -206,7 +206,6 @@ function Assert-ExactPackageFiles {
         "$ExpectedAssemblyName.deps.json",
         "$ExpectedAssemblyName.dll",
         "$ExpectedAssemblyName.json",
-        "KamiToolKit.dll",
         "THIRD_PARTY_NOTICES.md"
     ) | Sort-Object
     $actualFiles = @(Get-ChildItem -LiteralPath $rootPath -Recurse -File | ForEach-Object {

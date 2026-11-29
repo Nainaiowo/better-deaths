@@ -51,6 +51,8 @@
     <Compile Include="../../BetterDeaths/GcdHistoryStrip.cs" Link="GcdHistoryStrip.cs" />
     <Compile Include="../../BetterDeaths/GcdClipTracker.cs" Link="GcdClipTracker.cs" />
     <Compile Include="../../BetterDeaths/GcdIconLayout.cs" Link="GcdIconLayout.cs" />
+    <Compile Include="../../BetterDeaths/GcdHudPlacement.cs" Link="GcdHudPlacement.cs" />
+    <Compile Include="../../BetterDeaths/GcdHudSession.cs" Link="GcdHudSession.cs" />
     <Compile Include="../../BetterDeaths/GcdTimelinePalette.cs" Link="GcdTimelinePalette.cs" />
     <Compile Include="../../BetterDeaths/GcdBuffHistory.cs" Link="GcdBuffHistory.cs" />
     <Compile Include="../../BetterDeaths/TileOrderPolicy.cs" Link="TileOrderPolicy.cs" />

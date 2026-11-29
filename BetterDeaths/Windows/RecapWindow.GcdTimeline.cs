@@ -16,8 +16,8 @@ public sealed partial class RecapWindow
         new(25859, "Glare III", 0, 1.5f),
         new(16532, "Dia", 2.5f),
         new(3571, "Assize", 3.15f, Weave: true),
-        new(7433, "Plenary Indulgence", 3.95f, Weave: true),
-        new(25859, "Glare III", 5, .8f, Interrupted: true),
+        new(7433, "Plenary Indulgence", 4.58f, Weave: true),
+        new(25859, "Glare III", 5.22f, .8f, Interrupted: true),
         new(25859, "Glare III", 6.2f, 1.5f),
         new(16531, "Afflatus Solace", 8.7f),
         new(3570, "Tetragrammaton", 9.4f, Weave: true),
@@ -59,12 +59,10 @@ public sealed partial class RecapWindow
         ImGui.Spacing();
         var seconds = config.GcdHistorySeconds;
         var size = config.GcdIconSize;
-        var weaves = config.GcdShowWeaves;
         if (ImGui.SliderInt("History##Gcd", ref seconds, 3, 10, "%d s", ImGuiSliderFlags.AlwaysClamp)) config.GcdHistorySeconds = seconds;
         if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
         if (ImGui.SliderInt("Icon size##Gcd", ref size, 20, 56, "%d px", ImGuiSliderFlags.AlwaysClamp)) config.GcdIconSize = size;
         if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
-        if (DrawThemedCheckbox("Show weaves##Gcd", ref weaves)) { config.GcdShowWeaves = weaves; plugin.SaveConfiguration(); }
         DrawGcdTransparencySetting();
         DrawSubtleSeparator();
         DrawGcdHistorySettings();
@@ -82,15 +80,14 @@ public sealed partial class RecapWindow
     internal float GcdLaneHeight()
     {
         var size = Math.Clamp(plugin.Configuration.GcdIconSize, 20, 56);
-        return size + (plugin.Configuration.GcdShowWeaves ? MathF.Round(size * .7f) + 4 : 0)
-            + ImGui.GetTextLineHeight() + 25 + GcdBuffIcon + 5;
+        return size + MathF.Round(size * .7f) + 4
+            + ImGui.GetTextLineHeight() + 30 + GcdBuffIcon + 5;
     }
 
     internal void DrawGcdLane(bool live, GcdHudNode? hud = null)
     {
         var gcdDemoSeconds = Math.Clamp(plugin.Configuration.GcdHistorySeconds, 3, 10);
         var gcdDemoSize = Math.Clamp(plugin.Configuration.GcdIconSize, 20, 56);
-        var gcdDemoWeaves = plugin.Configuration.GcdShowWeaves;
         var start = hud == null ? ImGui.GetCursorScreenPos() : Vector2.Zero;
         var width = Math.Max(1f, hud?.Width ?? ImGui.GetContentRegionAvail().X);
         var weaveSize = MathF.Round(gcdDemoSize * .7f);
@@ -98,20 +95,20 @@ public sealed partial class RecapWindow
         var end = start + new Vector2(width, height);
         if (hud == null) ImGui.Dummy(end - start);
         var hovered = hud?.CanInspect() ?? (ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(start, end));
-        var draw = hud == null ? ImGui.GetWindowDrawList() : default;
+        var draw = hud?.DrawList ?? ImGui.GetWindowDrawList();
         var surface = GcdHudSurface();
-        if (hud == null) draw.AddRectFilled(start, end, ImGui.ColorConvertFloat4ToU32(surface), 4);
-        else hud.SetBackground(surface);
+        draw.AddRectFilled(start, end, ImGui.ColorConvertFloat4ToU32(surface), 4);
         var tickColor = ImGui.ColorConvertFloat4ToU32(gcdPalette.Tick);
         var tickEdge = ImGui.ColorConvertFloat4ToU32(gcdPalette.Edge);
         var nowColor = ImGui.ColorConvertFloat4ToU32(gcdPalette.Now);
         var nowX = end.X - gcdDemoSize * .5f - 5;
         var scale = Math.Max(1, nowX - start.X - gcdDemoSize * .5f - 5) / gcdDemoSeconds;
-        var gcdY = start.Y + 4 + (gcdDemoWeaves ? weaveSize + 4 : 0);
-        var clipY = gcdY + gcdDemoSize + 6;
-        var axisY = clipY + 5;
+        var gcdY = start.Y + 4 + weaveSize + 4;
+        var clipY = gcdY + gcdDemoSize + 9;
+        var axisY = clipY + 7;
         if (hud == null) draw.PushClipRect(start, end, true);
         var now = live ? GcdTimelineHistory.Now : gcdDemoTime;
+        var gold = GcdBarGlow(now);
         if (live) plugin.GcdBuffs.CopyTo(gcdBuffSpans);
         else
         {
@@ -123,8 +120,7 @@ public sealed partial class RecapWindow
             }
         }
         var bandY = axisY + ImGui.GetTextLineHeight() + 1;
-        var mouse = ImGui.GetMousePos();
-        if (hud != null) mouse -= ImGui.GetMainViewport().Pos + hud.ScreenPosition;
+        var mouse = hud == null ? ImGui.GetMousePos() : hud.MousePosition - hud.ScreenPosition;
         var inspect = hovered && mouse.Y >= start.Y && mouse.Y < bandY + 5;
         var at = inspect ? now - Math.Clamp((nowX - mouse.X) / scale, 0, gcdDemoSeconds) : now;
         gcdVisibleBuffs.Clear();
@@ -134,20 +130,14 @@ public sealed partial class RecapWindow
             var left = Math.Max(start.X, nowX - (float)(now - window.Start) * scale);
             var right = nowX - (float)(now - Math.Min(now, window.End)) * scale;
             if (right <= left) continue;
-            var color = 0xFF64C8FAu;
             if (window.IsActive(now))
-            {
-                var (gold, glow) = GcdGoldPulse(now);
-                Rect(new(left, bandY - 2), new(right, bandY + 6),
-                    glow);
-                color = gold;
-            }
-            Rect(new(left, bandY), new(right, bandY + 4), color);
+                DrawGcdGlow(draw, left, right, bandY + 2, gold);
+            else
+                Rect(new(left, bandY), new(right, bandY + 4), 0xFF64C8FAu);
         }
         foreach (var span in gcdBuffSpans)
             if (span.Contains(at)) gcdVisibleBuffs.Add(span.Buff);
-        gcdVisibleBuffs.Sort(static (a, b) => a.Burst != b.Burst ? b.Burst.CompareTo(a.Burst) :
-            a.Enemy != b.Enemy ? b.Enemy.CompareTo(a.Enemy) : a.Id.CompareTo(b.Id));
+        gcdVisibleBuffs.Sort(static (a, b) => a.Enemy != b.Enemy ? b.Enemy.CompareTo(a.Enemy) : a.Id.CompareTo(b.Id));
         var slots = Math.Max(1, (int)((width - 5) / (GcdBuffIcon + 2)));
         var icons = gcdVisibleBuffs.Count > slots ? slots - 1 : gcdVisibleBuffs.Count;
         for (var i = 0; i < icons; i++)
@@ -179,11 +169,7 @@ public sealed partial class RecapWindow
             var clips = plugin.GcdClips;
             for (var i = 0; i < clips.Count; i++)
             {
-                var clip = clips[i];
-                if (clip.End <= now - gcdDemoSeconds) continue;
-                var left = nowX - (float)Math.Min(gcdDemoSeconds, now - clip.Start) * scale;
-                var right = nowX - (float)(now - clip.End) * scale;
-                Line(new(left, clipY), new(right, clipY), 0xff5959ff, 3);
+                DrawClip(clips[i]);
             }
             var n = plugin.GcdHistory.CopyTo(liveGcdEvents);
             for (var i = 0; i < n; i++)
@@ -194,34 +180,45 @@ public sealed partial class RecapWindow
                 if (meta.Auto || meta.Icon == 0) continue;
                 var age = (float)Math.Max(0, now - e.Start);
                 DrawEntry(meta.Name, meta.Icon, meta.Weave, age,
-                    e.Outcome == GcdOutcome.Casting ? age : (float)(e.End - e.Start), e.Outcome);
+                    e.Outcome == GcdOutcome.Casting ? age : (float)(e.End - e.Start), e.Outcome, e.InRaidBuffs);
             }
         }
-        else foreach (var a in GcdDemo)
+        else
         {
-            var age = (float)((gcdDemoTime - a.Start + GcdDemoPeriod) % GcdDemoPeriod);
-            if (age <= gcdDemoSeconds + a.Cast + 1)
-                DrawEntry(a.Name, GcdMetadata(a.Id, false).Icon, a.Weave, age, Math.Min(a.Cast, age),
-                    age < a.Cast ? GcdOutcome.Casting : a.Interrupted ? GcdOutcome.Interrupted : GcdOutcome.Confirmed);
+            for (var offset = -GcdDemoPeriod; offset <= 0; offset += GcdDemoPeriod)
+                DrawClip(new(offset + 5, offset + 5.22));
+            foreach (var a in GcdDemo)
+            {
+                var age = (float)((gcdDemoTime - a.Start + GcdDemoPeriod) % GcdDemoPeriod);
+                if (age <= gcdDemoSeconds + a.Cast + 1)
+                    DrawEntry(a.Name, GcdMetadata(a.Id, false).Icon, a.Weave, age, Math.Min(a.Cast, age),
+                        age < a.Cast ? GcdOutcome.Casting : a.Interrupted ? GcdOutcome.Interrupted : GcdOutcome.Confirmed,
+                        a.Start + a.Cast is >= 2 and < 11);
+            }
         }
         if (hud == null) draw.PopClipRect();
+
+        void DrawClip(GcdClip clip)
+        {
+            if (clip.End > now || clip.End <= now - gcdDemoSeconds) return;
+            var left = nowX - (float)Math.Min(gcdDemoSeconds, now - clip.Start) * scale;
+            var right = nowX - (float)(now - clip.End) * scale;
+            DrawGcdGlow(draw, left, right, clipY, GcdBarGlow(now - clip.End, red: true));
+        }
 
         bool HoverIcon(Vector2 pos, float size) => hovered && mouse.X >= pos.X && mouse.X < pos.X + size &&
             mouse.Y >= pos.Y && mouse.Y < pos.Y + size;
         void Rect(Vector2 a, Vector2 b, uint color)
         {
-            if (hud == null) draw.AddRectFilled(a, b, color);
-            else hud.Rect(a, b, color);
+            draw.AddRectFilled(a, b, color);
         }
         void Line(Vector2 a, Vector2 b, uint color, float thickness = 1)
         {
-            if (hud == null) draw.AddLine(a, b, color, thickness);
-            else hud.Line(a, b, color, thickness);
+            draw.AddLine(a, b, color, thickness);
         }
         void Text(Vector2 pos, uint color, string value)
         {
-            if (hud == null) draw.AddText(pos, color, value);
-            else hud.Text(pos, color, value);
+            draw.AddText(pos, color, value);
         }
 
         void ShowBuffList()
@@ -235,7 +232,6 @@ public sealed partial class RecapWindow
         bool DrawIcon(uint icon, Vector2 pos, float size)
         {
             if (icon == 0 || !GcdIconLayout.Fits(pos, size, start, end)) return false;
-            if (hud != null) return hud.Icon(icon, pos, size);
             if (!gcdTextures.TryGetValue(icon, out var tex))
                 gcdTextures[icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(icon));
             if (tex.GetWrapOrDefault() is not { } wrap) return false;
@@ -245,13 +241,14 @@ public sealed partial class RecapWindow
             return true;
         }
 
-        void DrawEntry(string name, uint icon, bool weave, float age, float cast, GcdOutcome outcome)
+        void DrawEntry(string name, uint icon, bool weave, float age, float cast, GcdOutcome outcome, bool inBuffs)
         {
-            if (weave && !gcdDemoWeaves) return;
             var size = weave ? weaveSize : gcdDemoSize;
             var x = nowX - age * scale;
             var pos = new Vector2(x - size * .5f, weave ? start.Y + 4 : gcdY);
             var drewIcon = DrawIcon(icon, pos, size);
+            if (drewIcon && !weave && inBuffs && outcome == GcdOutcome.Confirmed)
+                DrawGcdGlow(draw, pos.X, pos.X + size, pos.Y - 2, gold);
             if (cast > 0)
             {
                 var y = gcdY + gcdDemoSize + 2;

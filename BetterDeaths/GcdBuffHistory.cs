@@ -5,11 +5,11 @@ namespace BetterDeaths;
 
 internal readonly record struct GcdBuff(uint Id, bool Enemy)
 {
-    internal bool ActiveForHistory(float secondsLeft) => secondsLeft > 0 && Burst;
-    // Only raid burst effects open a window. Other statuses are still available as icons.
+    internal bool IsActiveRaidBuff(float secondsLeft) => float.IsFinite(secondsLeft) && secondsLeft > 0 && Burst;
+    // Party-wide burst effects or offensive raid debuffs on an enemy, never personal/partner buffs.
     internal bool Burst => Enemy
         ? Id is 0x4C5 or 0x27E or 0xF09 // Chain Stratagem, Mug, Dokumori
-        : Id is 0x756 or 0x8D or 0xB94 or 0x71E or 0x721 or 0x312 or 0x4A1 or
+        : Id is 0x756 or 0x8D or 0xB94 or 0x71E or 0x312 or 0x4A1 or
             0xA27 or 1239 or 1297 or 0xA8F or 0xE65;
 }
 
@@ -54,8 +54,10 @@ internal sealed class GcdBuffHistory
     private readonly List<GcdBuffSpan> previous = [];
     internal void BeginSample() => observed.Clear();
 
-    internal void Observe(GcdBuff buff, double expires)
+    internal void Observe(GcdBuff buff, double now, float secondsLeft)
     {
+        if (!buff.IsActiveRaidBuff(secondsLeft)) return;
+        var expires = now + secondsLeft;
         if (!observed.TryGetValue(buff, out var old) || old < expires) observed[buff] = expires;
     }
 

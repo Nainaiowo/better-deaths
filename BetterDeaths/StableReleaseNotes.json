@@ -1,5 +1,26 @@
 [
   {
+    "Version": "1.0.0.79",
+    "Sections": [
+      {
+        "Title": "GCD Timeline and History",
+        "Bullets": [
+          { "Text": "Addressed a crash reported with the GCD windows. You can still move and resize either window in combat when unlocked. Locked windows let clicks through, and clicking a window on top won't move the one underneath.", "Highlight": true },
+          { "Text": "Fixed missed weave clips, including on Gunbreaker. The red line marks only the time a weave blocked your next GCD. A clean weave or a pause between buttons doesn't count.", "Highlight": true },
+          { "Text": "Clips are easier to spot: the red line is now 5 pixels tall and pulses from dim red to bright red. Its width still shows how much time you lost." },
+          { "Text": "Two-minute party buffs and offensive boss debuffs, such as Ninja's Dokumori, now stand out with a stronger gold pulse. Buffed GCDs are marked in both views, and unrelated statuses no longer clutter the Timeline." },
+          { "Text": "Both views now always show weaves. History still has separate size sliders for GCDs and weaves, and its pause divider marks gaps between actions. The Timeline preview now includes a sample clip." }
+        ]
+      },
+      {
+        "Title": "Other Fixes",
+        "Bullets": [
+          { "Text": "Fixed a Dalamud warning that could appear when Better Deaths started listening for arena effects." }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.78",
     "Sections": [
       {
