@@ -5,7 +5,19 @@
       {
         "Title": "GCD History",
         "Bullets": [
-          { "Text": "Sorry we missed this in the last update. GCD History now has more room above and below the icons, so the gold buff glow stays clear of the window border even at its brightest. Your icon sizes and spacing are unchanged.", "Highlight": true }
+          { "Text": "GCD History now has more room around the icons. The gold glow above an icon marks two-minute party buffs, and the cyan glow below marks your one-minute damage buffs. Both stay clear of the window border, even at their brightest. Icon sizes and spacing between actions are unchanged.", "Highlight": true }
+        ]
+      },
+      {
+        "Title": "One-Minute Buffs",
+        "Bullets": [
+          { "Text": "GCD Timeline now shows your one-minute damage buffs in electric cyan. The band follows the actual buff, not the fight clock. Gold still shows two-minute party buffs, so you can see when the two overlap.", "Highlight": true },
+          { "Text": "In GCD History, cyan appears below attacks that benefited. Gold stays above. Target-specific buffs only count on enemies you actually marked." },
+          { "Text": "These job-specific additions and fixes build on support for buffs like Gunbreaker's No Mercy and Monk's Riddle of Fire. The jobs below are not the full list." },
+          { "Text": "Dragoon: Added Blood of the Dragon at levels 60-69 alongside the existing Life of the Dragon indicator." },
+          { "Text": "Machinist: Added Reassemble for eligible weaponskill hits. Full Metal Field does not count." },
+          { "Text": "Red Mage: Added Acceleration for Scatter and Impact when it increases their damage. Spells it only makes instant do not count." },
+          { "Text": "Blue Mage's Off-guard and Peculiar Light now count successful Mortal Flame and Breath of Magic applications. Fixed-damage and percentage-HP attacks, such as 1000 Needles and Missile, stay unmarked." }
         ]
       }
     ]

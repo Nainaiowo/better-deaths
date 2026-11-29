@@ -13,15 +13,15 @@ public sealed partial class RecapWindow
     private const float GcdDemoPeriod = 15;
     private static readonly DemoAction[] GcdDemo =
     [
-        new(25859, "Glare III", 0, 1.5f),
-        new(16532, "Dia", 2.5f),
-        new(3571, "Assize", 3.15f, Weave: true),
-        new(7433, "Plenary Indulgence", 4.58f, Weave: true),
-        new(25859, "Glare III", 5.22f, .8f, Interrupted: true),
-        new(25859, "Glare III", 6.2f, 1.5f),
-        new(16531, "Afflatus Solace", 8.7f),
-        new(3570, "Tetragrammaton", 9.4f, Weave: true),
-        new(25859, "Glare III", 11.2f, 1.5f),
+        new(7384, "Holy Spirit", 0, 1.5f),
+        new(9, "Fast Blade", 2.5f),
+        new(20, "Fight or Flight", 3.15f, Weave: true),
+        new(23, "Circle of Scorn", 4.58f, Weave: true),
+        new(7384, "Holy Spirit", 5.22f, .8f, Interrupted: true),
+        new(7384, "Holy Spirit", 6.2f, 1.5f),
+        new(15, "Riot Blade", 8.7f),
+        new(16461, "Intervene", 9.4f, Weave: true),
+        new(7384, "Holy Spirit", 11.2f, 1.5f),
     ];
     private readonly Dictionary<uint, ISharedImmediateTexture> gcdTextures = [];
     private readonly Dictionary<(uint, bool), (string Name, uint Icon, bool Weave, bool Auto)> gcdMetadata = [];
@@ -81,7 +81,7 @@ public sealed partial class RecapWindow
     {
         var size = Math.Clamp(plugin.Configuration.GcdIconSize, 20, 56);
         return size + MathF.Round(size * .7f) + 4
-            + ImGui.GetTextLineHeight() + 30 + GcdBuffIcon + 5;
+            + ImGui.GetTextLineHeight() + 43 + GcdBuffIcon + 5;
     }
 
     internal void DrawGcdLane(bool live, GcdHudNode? hud = null)
@@ -117,11 +117,12 @@ public sealed partial class RecapWindow
             {
                 gcdBuffSpans.Add(new(new(0x756, false), offset + 2, offset + 8));
                 gcdBuffSpans.Add(new(new(0xF09, true), offset + 5, offset + 11));
+                gcdBuffSpans.Add(new(new(76, false, true), offset + 3.15, offset + 10));
             }
         }
         var bandY = axisY + ImGui.GetTextLineHeight() + 1;
         var mouse = hud == null ? ImGui.GetMousePos() : hud.MousePosition - hud.ScreenPosition;
-        var inspect = hovered && mouse.Y >= start.Y && mouse.Y < bandY + 5;
+        var inspect = hovered && mouse.Y >= start.Y && mouse.Y < bandY + 18;
         var at = inspect ? now - Math.Clamp((nowX - mouse.X) / scale, 0, gcdDemoSeconds) : now;
         gcdVisibleBuffs.Clear();
         GcdBurstWindow.Collect(gcdBuffSpans, gcdBurstWindows, now, gcdDemoSeconds);
@@ -135,6 +136,22 @@ public sealed partial class RecapWindow
             else
                 Rect(new(left, bandY), new(right, bandY + 4), 0xFF64C8FAu);
         }
+        GcdBurstWindow.Collect(gcdBuffSpans, gcdBurstWindows, now, gcdDemoSeconds, personal: true);
+        var cyan = GcdCyanPulse(now);
+        foreach (var window in gcdBurstWindows)
+        {
+            var left = Math.Max(start.X, nowX - (float)(now - window.Start) * scale);
+            var right = nowX - (float)(now - Math.Min(now, window.End)) * scale;
+            DrawGcdGlow(draw, left, right, bandY + 13, window.IsActive(now) ? cyan : cyan with { Halo = 0 });
+        }
+        foreach (var span in gcdBuffSpans)
+        {
+            if (!span.Buff.Personal || span.Start < now - gcdDemoSeconds || span.Start > now) continue;
+            var pos = new Vector2(nowX - (float)(now - span.Start) * scale - 5, bandY + 8);
+            var meta = plugin.GcdStatusMetadata(span.Buff.Id);
+            if (DrawIcon(meta.Icon, pos, 10) && HoverIcon(pos, 10))
+                SetThemedTooltip(meta.Name + BuffLabel(span.Buff));
+        }
         foreach (var span in gcdBuffSpans)
             if (span.Contains(at)) gcdVisibleBuffs.Add(span.Buff);
         gcdVisibleBuffs.Sort(static (a, b) => a.Enemy != b.Enemy ? b.Enemy.CompareTo(a.Enemy) : a.Id.CompareTo(b.Id));
@@ -144,13 +161,13 @@ public sealed partial class RecapWindow
         {
             var buff = gcdVisibleBuffs[i];
             var meta = plugin.GcdStatusMetadata(buff.Id);
-            var pos = new Vector2(start.X + 3 + i * (GcdBuffIcon + 2), bandY + 6);
+            var pos = new Vector2(start.X + 3 + i * (GcdBuffIcon + 2), bandY + 19);
             if (DrawIcon(meta.Icon, pos, GcdBuffIcon) && HoverIcon(pos, GcdBuffIcon))
-                SetThemedTooltip(meta.Name + (buff.Enemy ? " (enemy debuff)" : " (party buff)"));
+                SetThemedTooltip(meta.Name + BuffLabel(buff));
         }
         if (icons < gcdVisibleBuffs.Count)
         {
-            var pos = new Vector2(start.X + 3 + icons * (GcdBuffIcon + 2), bandY + 6);
+            var pos = new Vector2(start.X + 3 + icons * (GcdBuffIcon + 2), bandY + 19);
             Text(pos, ImGui.GetColorU32(ImGuiCol.Text), $"+{gcdVisibleBuffs.Count - icons}");
             if (hovered && mouse.X >= pos.X && mouse.Y >= pos.Y) ShowBuffList();
         }
@@ -225,9 +242,13 @@ public sealed partial class RecapWindow
         {
             ImGui.BeginTooltip();
             foreach (var buff in gcdVisibleBuffs)
-                ImGui.TextUnformatted(plugin.GcdStatusMetadata(buff.Id).Name + (buff.Enemy ? " (enemy)" : ""));
+                ImGui.TextUnformatted(plugin.GcdStatusMetadata(buff.Id).Name + BuffLabel(buff));
             ImGui.EndTooltip();
         }
+
+        static string BuffLabel(GcdBuff buff) => buff.Personal
+            ? (buff.Enemy ? " (your one-minute debuff)" : " (your one-minute buff)")
+            : (buff.Enemy ? " (enemy debuff)" : " (party buff)");
 
         bool DrawIcon(uint icon, Vector2 pos, float size)
         {

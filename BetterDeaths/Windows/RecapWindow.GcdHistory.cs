@@ -13,7 +13,8 @@ public sealed partial class RecapWindow
     {
         internal static readonly GcdEvent[] Events = Array.ConvertAll(GcdDemo, a =>
             new GcdEvent(a.Id, false, a.Start, a.Start + a.Cast, a.Interrupted ? GcdOutcome.Interrupted : GcdOutcome.Confirmed,
-                InRaidBuffs: !a.Interrupted && a.Start + a.Cast is >= 2 and < 11));
+                InRaidBuffs: !a.Interrupted && a.Start + a.Cast is >= 2 and < 11,
+                InPersonalBuffs: !a.Interrupted && a.Start + a.Cast is > 3.15f and < 10));
     }
 
     private Vector4 GcdHudSurface()
@@ -70,7 +71,9 @@ public sealed partial class RecapWindow
         var slots = GcdHistoryStrip.Layout((hud == null ? StripExample.Events : liveGcdEvents).AsSpan(0, count), gcdStripSlots,
             stripMetadata ??= GcdMetadata, width, Math.Clamp(c.GcdHistoryIconSize, 20, 64),
             Math.Clamp(c.GcdHistoryWeaveSize, 12, 48), Math.Clamp(c.GcdHistoryBreakSeconds, 0, 30));
-        var gold = GcdBarGlow(hud == null ? gcdDemoTime : GcdTimelineHistory.Now);
+        var now = hud == null ? gcdDemoTime : GcdTimelineHistory.Now;
+        var gold = GcdBarGlow(now);
+        var cyan = GcdCyanPulse(now);
         for (var i = 0; i < slots; i++)
         {
             var s = gcdStripSlots[i];
@@ -90,8 +93,11 @@ public sealed partial class RecapWindow
             draw.AddImage(wrap.Handle, first, first + art);
             if (s.InRaidBuffs)
                 DrawGcdGlow(draw, pos.X, pos.X + s.Size, pos.Y - 2, gold);
+            if (s.InPersonalBuffs)
+                DrawGcdGlow(draw, pos.X, pos.X + s.Size, pos.Y + s.Size + 3, cyan);
             if (canHover && mouse.X >= pos.X && mouse.X < pos.X + s.Size && mouse.Y >= pos.Y && mouse.Y < pos.Y + s.Size)
-                SetThemedTooltip(s.Name + (s.Weave ? " (weave)" : " (GCD)") + (s.InRaidBuffs ? "\nDuring raid buffs" : ""));
+                SetThemedTooltip(s.Name + (s.Weave ? " (weave)" : " (GCD)") + (s.InRaidBuffs ? "\nDuring raid buffs" : "") +
+                    (s.InPersonalBuffs ? "\nBuffed by your one-minute effect" : ""));
         }
     }
 }

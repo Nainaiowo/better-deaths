@@ -7,7 +7,7 @@ namespace BetterDeaths;
 
 internal enum GcdOutcome { Casting, Confirmed, Interrupted, Unconfirmed }
 internal readonly record struct GcdEvent(uint Id, bool Item, double Start, double End, GcdOutcome Outcome,
-    ushort Sequence = 0, uint Packet = 0, bool InRaidBuffs = false);
+    ushort Sequence = 0, uint Packet = 0, bool InRaidBuffs = false, bool InPersonalBuffs = false);
 
 internal sealed class GcdTimelineHistory
 {
@@ -59,7 +59,7 @@ internal sealed class GcdTimelineHistory
         }
     }
 
-    internal void Finish(uint id, uint action, bool item, double now, ushort sequence, uint packet, bool interrupted = false, bool inRaidBuffs = false)
+    internal void Finish(uint id, uint action, bool item, double now, ushort sequence, uint packet, bool interrupted = false, bool inRaidBuffs = false, bool inPersonalBuffs = false)
     {
         if (!Tracks(id) || action == 0) return;
         lock (events)
@@ -78,12 +78,12 @@ internal sealed class GcdTimelineHistory
                 var old = events[i];
                 if (old.Id != action || old.Item || !(old.Outcome == GcdOutcome.Casting ||
                     old.Outcome == GcdOutcome.Unconfirmed && now - old.End <= 1)) continue;
-                events[i] = old with { End = now, Outcome = outcome, Sequence = sequence, Packet = packet, InRaidBuffs = !interrupted && inRaidBuffs };
+                events[i] = old with { End = now, Outcome = outcome, Sequence = sequence, Packet = packet, InRaidBuffs = !interrupted && inRaidBuffs, InPersonalBuffs = !interrupted && inPersonalBuffs };
                 if (pending == i) pending = -1;
                 return;
             }
             if (!interrupted || observedCast == 0)
-                Add(new(action, item, now, now, outcome, sequence, packet, !interrupted && inRaidBuffs));
+                Add(new(action, item, now, now, outcome, sequence, packet, !interrupted && inRaidBuffs, !interrupted && inPersonalBuffs));
         }
     }
 

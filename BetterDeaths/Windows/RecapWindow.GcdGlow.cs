@@ -20,6 +20,14 @@ public sealed partial class RecapWindow
             red ? 3 + 4 * p : 2 + 4 * p, red ? 2.5f : 1 + 1.5f * p);
     }
 
+    private static GcdGlow GcdCyanPulse(double now)
+    {
+        var pulse = (float)(.5 + .5 * Math.Cos(now * Math.Tau / 1.7));
+        // Only the halo changes. The dark edge and electric cyan (#36E7FF) remain readable.
+        return new(((uint)(28 + 172 * pulse) << 24) | 0x00ffe736u, 0xff382619u, 0xffffe736u,
+            3 + 3 * pulse, 2);
+    }
+
     // Only grow vertically: the two horizontal endpoints still mean exact times or icon edges.
     private static void DrawGcdGlow(ImDrawListPtr draw, float left, float right, float y, GcdGlow glow)
     {

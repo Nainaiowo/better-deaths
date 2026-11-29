@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace BetterDeaths;
 
-internal readonly record struct GcdBuff(uint Id, bool Enemy)
+internal readonly record struct GcdBuff(uint Id, bool Enemy, bool Personal = false)
 {
     internal bool IsActiveRaidBuff(float secondsLeft) => float.IsFinite(secondsLeft) && secondsLeft > 0 && Burst;
     // Party-wide burst effects or offensive raid debuffs on an enemy, never personal/partner buffs.
@@ -22,11 +22,12 @@ internal readonly record struct GcdBurstWindow(double Start, double End)
 {
     internal bool IsActive(double now) => Start <= now && now < End;
 
-    internal static void Collect(List<GcdBuffSpan> spans, List<GcdBurstWindow> windows, double now, double history)
+    internal static void Collect(List<GcdBuffSpan> spans, List<GcdBurstWindow> windows, double now, double history, bool personal = false)
     {
         windows.Clear();
         foreach (var span in spans)
-            if (span.Buff.Burst && span.Start <= now && span.End > now - history && span.End > span.Start)
+            if (span.Buff.Personal == personal && (personal || span.Buff.Burst) &&
+                span.Start <= now && span.End > now - history && span.End > span.Start)
                 windows.Add(new(span.Start, span.End));
         windows.Sort(static (a, b) => a.Start.CompareTo(b.Start));
         var count = 0;
@@ -57,6 +58,17 @@ internal sealed class GcdBuffHistory
     internal void Observe(GcdBuff buff, double now, float secondsLeft)
     {
         if (!buff.IsActiveRaidBuff(secondsLeft)) return;
+        Record(buff, now, secondsLeft);
+    }
+
+    internal void ObservePersonal(uint job, uint id, bool enemy, bool owned, double now, float secondsLeft)
+    {
+        if (float.IsFinite(secondsLeft) && secondsLeft > 0 && GcdPersonalBuff.Qualifies(job, id, enemy, owned))
+            Record(new(id, enemy, true), now, secondsLeft);
+    }
+
+    private void Record(GcdBuff buff, double now, float secondsLeft)
+    {
         var expires = now + secondsLeft;
         if (!observed.TryGetValue(buff, out var old) || old < expires) observed[buff] = expires;
     }

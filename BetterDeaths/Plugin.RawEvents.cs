@@ -294,8 +294,20 @@ public sealed partial class Plugin
             var inBuffs = false;
             try { inBuffs = GcdUseHasRaidBuff(casterEntityId, casterPtr, targetEntityIds, header->NumTargets); }
             catch (Exception ex) { Log.Debug(ex, "Could not read raid buffs for a GCD history action."); }
+            var personal = false;
+            if (header->ActionType == (byte)ActionType.Action)
+            {
+                try
+                {
+                    personal = GcdUseHasPersonalBuff(casterEntityId, casterPtr, header->ActionId, now,
+                        effects, targetEntityIds, header->NumTargets);
+                    if (header->ActionId == 25800 && gcdBuffContext.Player == casterEntityId)
+                        aetherchargeUntil = now + 15;
+                }
+                catch (Exception ex) { Log.Debug(ex, "Could not read personal buffs for a GCD history action."); }
+            }
             GcdHistory.Finish(casterEntityId, header->ActionId, header->ActionType == (byte)ActionType.Item,
-                now, header->SourceSequence, header->GlobalSequence, inRaidBuffs: inBuffs);
+                now, header->SourceSequence, header->GlobalSequence, inRaidBuffs: inBuffs, inPersonalBuffs: personal);
         }
 
         try

@@ -1,4 +1,7 @@
 using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.JobGauge.Types;
+using FFXIVClientStructs.FFXIV.Client.Game.Character;
+using GameObjectId = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObjectId;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
@@ -41,6 +44,61 @@ public sealed partial class Plugin
         }
     }
     private (uint Player, uint Zone, uint Job) gcdBuffContext;
+    private double aetherchargeUntil;
+    private unsafe (uint Id, float Seconds) PersonalGauge(uint job, double now)
+    {
+        if (job == 22)
+        {
+            var state = FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance();
+            if (state == null) return default;
+            var drg = JobGauges.Get<DRGGauge>();
+            var level = state->IsLevelSynced ? Math.Min(state->CurrentLevel, state->SyncedLevel) : state->CurrentLevel;
+            return GcdPersonalBuff.DragonGauge(level, drg.LOTDTimer, drg.IsLOTDActive);
+        }
+        if (job is 26 or 27 && now < aetherchargeUntil)
+            return (GcdPersonalBuff.Aethercharge, Math.Min((float)(aetherchargeUntil - now),
+                JobGauges.Get<SMNGauge>().SummonTimerRemaining / 1000f));
+        return default;
+    }
+
+    private unsafe bool GcdUseHasPersonalBuff(uint source, Character* actor, uint action, double now,
+        ActionEffectHandler.TargetEffects* effects, GameObjectId* targets, int count)
+    {
+        var job = gcdBuffContext.Job;
+        if (actor == null || actor->EntityId != source || gcdBuffContext.Player != source ||
+            job is not (1 or 3 or 4 or 19 or 20 or 21 or 22 or 26 or 27 or 29 or 30 or 31 or 35 or 36 or 37)) return false;
+        if (DataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>().GetRowOrDefault(action) is not { } row ||
+            row.ActionCategory.RowId is not (2 or 3 or 4)) return false;
+        var combined = GcdHit.None;
+        if (effects != null && targets != null)
+        for (var i = 0; i < Math.Min(count, MaxActionEffectTargets); i++)
+        {
+            var target = GetEntityIdFromRawTargetId(targets[i]);
+            if (target == source || target is 0 or InvalidActorEntityId) continue;
+            var hit = GcdHit.None;
+            foreach (ref readonly var e in effects[i].Effects)
+                hit |= GcdPersonalBuff.ReadHit(action, (ActionEffectKind)e.Type, e.Value, e.Param0, e.Param1, e.Param4);
+            if (hit == GcdHit.None) continue;
+            if (job is 29 or 30 or 36 && ObjectTable.SearchByEntityId(target) is IBattleNpc enemy &&
+                Has((Character*)enemy.Address, true, hit)) return true;
+            combined |= hit;
+        }
+        if (combined == GcdHit.None && action != 2270) return false;
+        var gauge = PersonalGauge(job, now);
+        return gauge.Seconds > 0 && GcdPersonalBuff.Benefits(gauge.Id, action, combined, false) ||
+            Has(actor, false, combined);
+
+        bool Has(Character* character, bool enemy, GcdHit hit)
+        {
+            var statuses = character->GetStatusManager();
+            if (statuses == null || statuses->Owner != character) return false;
+            foreach (ref readonly var s in statuses->Status)
+                if (s.StatusId != 0 && s.RemainingTime > 0 &&
+                    GcdPersonalBuff.Qualifies(job, s.StatusId, enemy, s.SourceObject.ObjectId == source) &&
+                    GcdPersonalBuff.Benefits(s.StatusId, action, hit, row.ActionCategory.RowId == 3)) return true;
+            return false;
+        }
+    }
     private readonly HashSet<uint> gcdSeenTargets = [];
     private readonly HashSet<uint> gcdPreviousTargets = [];
     private readonly Dictionary<uint, (string Name, uint Icon)> gcdStatusMetadata = [];
@@ -52,7 +110,11 @@ public sealed partial class Plugin
     internal (string Name, uint Icon) GcdStatusMetadata(uint id)
     {
         if (!gcdStatusMetadata.TryGetValue(id, out var value))
-            gcdStatusMetadata[id] = value = DataManager.GetExcelSheet<Lumina.Excel.Sheets.Status>().GetRowOrDefault(id) is { } row
+            gcdStatusMetadata[id] = value = id >= GcdPersonalBuff.GaugeBase &&
+                DataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>().GetRowOrDefault(id % GcdPersonalBuff.GaugeBase) is { } a
+                ? (id switch { GcdPersonalBuff.LifeOfTheDragon => "Life of the Dragon",
+                    GcdPersonalBuff.BloodOfTheDragon => "Blood of the Dragon", _ => a.Name.ToString() }, a.Icon)
+                : DataManager.GetExcelSheet<Lumina.Excel.Sheets.Status>().GetRowOrDefault(id) is { } row
                 ? (row.Name.ToString(), row.Icon) : (string.Empty, 0u);
         return value;
     }
@@ -61,6 +123,7 @@ public sealed partial class Plugin
     {
         if (gcdBuffContext == context) return;
         gcdBuffContext = context;
+        aetherchargeUntil = 0;
         lastClipTrace = null;
         GcdBuffs.Clear();
         gcdClips?.Reset(clearHistory: true);
@@ -84,12 +147,15 @@ public sealed partial class Plugin
         var casting = player.IsCasting && player.CastActionType == (byte)ActionType.Action;
         GcdHistory.ObserveCast(player.EntityId, casting ? player.CastActionId : 0,
             casting && float.IsFinite(player.CurrentCastTime) ? player.CurrentCastTime : 0, now);
-        if (!Configuration.ShowGcdTimeline) return;
         SetGcdBuffContext((player.EntityId, ClientState.TerritoryType, player.ClassJob.RowId));
+        if (!Configuration.ShowGcdTimeline) return;
         ObserveGcdClip(player, now);
         if (now < nextGcdBuffSample) return;
         nextGcdBuffSample = now + .15;
         GcdBuffs.BeginSample();
+        var gauge = PersonalGauge(gcdBuffContext.Job, now);
+        if (gauge.Seconds > 0)
+            GcdBuffs.ObservePersonal(gcdBuffContext.Job, gauge.Id, false, true, now, gauge.Seconds);
         gcdSeenTargets.Clear();
         SamplePlayer(player);
         foreach (var member in PartyList)
@@ -124,6 +190,8 @@ public sealed partial class Plugin
                 var s = statuses[i];
                 if (s == null || s.StatusId == 0) continue;
                 GcdBuffs.Observe(new(s.StatusId, enemy), now, s.RemainingTime);
+                if (enemy || actor.EntityId == player.EntityId)
+                    GcdBuffs.ObservePersonal(gcdBuffContext.Job, s.StatusId, enemy, s.SourceId == player.EntityId, now, s.RemainingTime);
             }
         }
     }
