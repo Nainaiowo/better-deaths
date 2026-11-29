@@ -15,6 +15,7 @@ internal sealed unsafe class GcdHudImage : IDisposable
     private AtkCollisionNode* hit;
     private ImageParts* parts;
     private nint textureHandle;
+    private (Vector2 Local, Vector2 Scale, Vector2 Size, bool Editable)? lastLayout;
     private struct ImageParts { public AtkUldPartsList List; public AtkUldPart Part; public AtkUldAsset Asset; }
 
     internal GcdHudImage(AtkUnitBase* host)
@@ -66,6 +67,9 @@ internal sealed unsafe class GcdHudImage : IDisposable
             if (textureHandle != 0 && old != null) old->DecRef();
             textureHandle = handle;
         }
+        var layout = (local, scale, size, editable);
+        if (lastLayout == layout) return;
+        lastLayout = layout;
         parts->Part.Width = (ushort)Math.Clamp(MathF.Ceiling(size.X), 1, ushort.MaxValue);
         parts->Part.Height = (ushort)Math.Clamp(MathF.Ceiling(size.Y), 1, ushort.MaxValue);
         Layout((AtkResNode*)image, local, scale);
@@ -100,6 +104,7 @@ internal sealed unsafe class GcdHudImage : IDisposable
 
     internal void Hide()
     {
+        lastLayout = null;
         image->ToggleVisibility(false);
         if (hit->ParentNode == null) return;
         RemoveHit();

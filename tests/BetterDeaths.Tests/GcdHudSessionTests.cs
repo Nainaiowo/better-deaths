@@ -73,6 +73,25 @@ public sealed class GcdHudSessionTests
     }
 
     [Fact]
+    public void OffReleasesViewsAndAllowsFreshSetupAfterUnobservedZoneChange()
+    {
+        using var s = new GcdHudSession<View>((_, strip) => new(strip));
+        s.Sync(1, true, true);
+        var first = s.Timeline!;
+        var second = s.History!;
+        s.Suspend();
+        Assert.Equal(1, first.Releases);
+        Assert.Equal(1, second.Releases);
+        Assert.False(s.Owns(1));
+        s.Sync(2, true, false);
+        s.FinalizeHost(2);
+        s.Suspend();
+        Assert.True(s.Sync(2, true, true));
+        Assert.NotNull(s.Timeline);
+        Assert.NotNull(s.History);
+    }
+
+    [Fact]
     public void HidingOneViewKeepsOtherViewAndReopensWithoutDuplicates()
     {
         using var s = new GcdHudSession<View>((_, strip) => new(strip));

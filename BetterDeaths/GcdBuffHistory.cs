@@ -53,6 +53,7 @@ internal sealed class GcdBuffHistory
     private readonly Dictionary<GcdBuff, GcdBuffSpan> active = [];
     private readonly List<GcdBuff> ended = [];
     private readonly List<GcdBuffSpan> previous = [];
+    internal int Revision { get; private set; }
     internal void BeginSample() => observed.Clear();
 
     internal void Observe(GcdBuff buff, double now, float secondsLeft)
@@ -75,6 +76,7 @@ internal sealed class GcdBuffHistory
 
     internal void CompleteSample(double now)
     {
+        if (observed.Count != 0 || active.Count != 0) Revision++;
         ended.Clear();
         foreach (var (buff, span) in active)
         {
@@ -98,6 +100,7 @@ internal sealed class GcdBuffHistory
 
     internal void Clear()
     {
+        Revision++;
         observed.Clear();
         active.Clear();
         previous.Clear();

@@ -46,5 +46,11 @@ internal sealed class GcdHudSession<T>(Func<nint, bool, T> create) : IDisposable
         finally { timeline?.Dispose(); }
     }
 
+    internal void Suspend()
+    {
+        Release();
+        retiring = 0; // Setup may occur while the lifecycle listeners are unregistered.
+    }
+
     public void Dispose() { disposed = true; Release(); }
 }

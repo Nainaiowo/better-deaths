@@ -1,5 +1,19 @@
 [
   {
+    "Version": "1.0.0.81",
+    "Sections": [
+      {
+        "Title": "GCD Timeline & History Performance",
+        "Bullets": [
+          { "Text": "Capped redraws at 30 per second per window, so higher game FPS no longer means more work to draw scrolling icons and pulsing highlights.", "Highlight": true },
+          { "Text": "Eliminated repeat redraws when idle. Both windows stay visible using their last rendered image." },
+          { "Text": "Stopped background HUD checks when both windows are disabled." },
+          { "Text": "The cap applies only to rendering. Dragging remains responsive at the game's frame rate, and action capture and GCD clip detection retain their original timing." }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.80",
     "Sections": [
       {

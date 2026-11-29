@@ -16,6 +16,8 @@ internal sealed class GcdTimelineHistory
     private uint actor, zone, job, observedCast;
     private double previousElapsed;
     private int pending = -1;
+    private int revision;
+    internal int Revision => Volatile.Read(ref revision);
     internal static double Now => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
     internal bool Tracks(uint id) => id != 0 && id == Volatile.Read(ref actor);
 
@@ -25,6 +27,7 @@ internal sealed class GcdTimelineHistory
         {
             if (actor == id && zone == territory && job == classJob) return;
             events.Clear();
+            Interlocked.Increment(ref revision);
             pending = -1;
             observedCast = 0;
             zone = territory;
@@ -46,7 +49,10 @@ internal sealed class GcdTimelineHistory
             observedCast = action;
             previousElapsed = elapsed;
             if (pending >= 0 && events[pending].Outcome == GcdOutcome.Casting)
+            {
                 events[pending] = events[pending] with { End = now, Outcome = GcdOutcome.Unconfirmed };
+                Interlocked.Increment(ref revision);
+            }
             if (action == 0) return;
             pending = -1;
             var start = now - Math.Clamp(elapsed, 0, 60);
@@ -80,6 +86,7 @@ internal sealed class GcdTimelineHistory
                     old.Outcome == GcdOutcome.Unconfirmed && now - old.End <= 1)) continue;
                 events[i] = old with { End = now, Outcome = outcome, Sequence = sequence, Packet = packet, InRaidBuffs = !interrupted && inRaidBuffs, InPersonalBuffs = !interrupted && inPersonalBuffs };
                 if (pending == i) pending = -1;
+                Interlocked.Increment(ref revision);
                 return;
             }
             if (!interrupted || observedCast == 0)
@@ -95,6 +102,7 @@ internal sealed class GcdTimelineHistory
             if (pending >= 0) pending--;
         }
         events.Add(e);
+        Interlocked.Increment(ref revision);
     }
 
     internal int CopyTo(Span<GcdEvent> destination)

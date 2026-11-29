@@ -19,9 +19,18 @@ internal sealed unsafe class GcdTimelineWindow(Plugin plugin, RecapWindow recap)
     {
         if (failed) return;
         var c = plugin.Configuration;
-        if (!listening && !c.ShowGcdTimeline && !c.ShowGcdHistoryStrip) return;
         try
         {
+            if (!c.ShowGcdTimeline && !c.ShowGcdHistoryStrip)
+            {
+                if (listening)
+                {
+                    session.Suspend();
+                    Plugin.AddonLifecycle.UnregisterListener(OnHost);
+                    listening = false;
+                }
+                return;
+            }
             if (!listening)
             {
                 listening = true;
@@ -35,15 +44,21 @@ internal sealed unsafe class GcdTimelineWindow(Plugin plugin, RecapWindow recap)
             if (!session.Sync(address, show && c.ShowGcdTimeline, show && c.ShowGcdHistoryStrip)) return;
             if (session.Timeline is { } lane)
             {
-                lane.BeginFrame(recap.GcdLaneHeight());
-                recap.DrawGcdLane(true, lane);
-                lane.EndFrame();
+                if (lane.BeginFrame(recap.GcdLaneHeight()))
+                {
+                    recap.DrawGcdLane(true, lane);
+                    lane.Paint();
+                }
+                lane.Present();
             }
             if (session.History is { } strip)
             {
-                strip.BeginFrame(recap.GcdStripHeight());
-                recap.DrawGcdStrip(strip);
-                strip.EndFrame();
+                if (strip.BeginFrame(recap.GcdStripHeight()))
+                {
+                    recap.DrawGcdStrip(strip);
+                    strip.Paint();
+                }
+                strip.Present();
             }
         }
         catch (Exception error)
@@ -86,7 +101,13 @@ internal sealed unsafe class GcdHudNode : IDisposable
     private GcdPlacement placement;
     private float height;
     private bool editable, disposed;
-    private double lastDraw;
+    private Vector2 paintedSize;
+    private readonly record struct Picture(int Actions, int Buffs, GcdClip LatestClip, Vector2 Size,
+        int IconSize, int WeaveSize, int Seconds, int Transparency, BetterDeathsUiTheme Theme,
+        bool Editable, Vector2? InspectAt, float FontSize);
+    private readonly GcdPaintClock<Picture> clock = new();
+    internal string? Tooltip { get; set; }
+    internal void Animate() => clock.NeedsAnotherFrame = true;
     internal float Width => placement.Width;
     internal Vector2 ScreenPosition => placement.Position;
     internal Vector2 MousePosition { get; private set; }
@@ -115,10 +136,9 @@ internal sealed unsafe class GcdHudNode : IDisposable
         }
     }
 
-    internal void BeginFrame(float h)
+    internal bool BeginFrame(float h)
     {
         height = MathF.Ceiling(h);
-        lastDraw = GcdTimelineHistory.Now;
         var viewport = ImGui.GetMainViewport();
         editable = !(strip ? plugin.Configuration.GcdHistoryLocked : plugin.Configuration.GcdLocked);
         var width = float.IsFinite(Width) ? Math.Clamp(Width, 180, Math.Max(180, viewport.Size.X)) : 540;
@@ -129,9 +149,21 @@ internal sealed unsafe class GcdHudNode : IDisposable
         canInspect = false;
         if (editable) DrawInputSurface(viewport);
         else FinishDrag();
+        if (!clock.CheckDue(GcdTimelineHistory.Now)) return false;
+        var c = plugin.Configuration;
+        var clips = plugin.GcdClips;
+        var key = new Picture(plugin.GcdHistory.Revision, strip ? 0 : plugin.GcdBuffs.Revision,
+            strip || clips.Count == 0 ? default : clips[^1], new(Width, height),
+            strip ? c.GcdHistoryIconSize : c.GcdIconSize, strip ? c.GcdHistoryWeaveSize : 0,
+            strip ? c.GcdHistoryBreakSeconds : c.GcdHistorySeconds, c.GcdBackgroundTransparency,
+            BetterDeathsThemeCatalog.GetTheme(c), editable, canInspect ? MousePosition - ScreenPosition : null,
+            ImGui.GetFontSize());
+        if (!clock.BeginPaint(key)) return false;
+        Tooltip = null;
         DrawList._ResetForNewFrame();
         DrawList.PushTextureID(ImGui.GetFontTexIdWhitePixel());
         DrawList.PushClipRect(Vector2.Zero, new(Width, height));
+        return true;
     }
 
     private void DrawInputSurface(ImGuiViewportPtr viewport)
@@ -173,12 +205,12 @@ internal sealed unsafe class GcdHudNode : IDisposable
     internal bool CanInspect() => canInspect;
     internal void HideIfDrawSuspended()
     {
-        if (GcdTimelineHistory.Now - lastDraw <= .5) return;
+        if (!clock.IsSuspended(GcdTimelineHistory.Now)) return;
         image.Hide();
         FinishDrag();
     }
 
-    internal void EndFrame()
+    internal void Paint()
     {
         var size = new Vector2(Width, height);
         var accent = BetterDeathsThemeCatalog.GetTheme(plugin.Configuration).ModernAccentColor;
@@ -196,7 +228,13 @@ internal sealed unsafe class GcdHudNode : IDisposable
         var capacity = new Vector2(MathF.Ceiling(Width / 64) * 64, MathF.Ceiling(height / 16) * 16);
         if (surface.Size != capacity) surface.Size = capacity;
         surface.Draw(DrawList, Vector2.Zero, Vector2.One);
-        image.Show(surface, ScreenPosition, size, editable);
+        paintedSize = size;
+    }
+
+    internal void Present()
+    {
+        image.Show(surface, ScreenPosition, paintedSize, editable);
+        if (canInspect && Tooltip != null) RecapWindow.ShowGcdTooltip(null, Tooltip);
     }
 
     private void FinishDrag()

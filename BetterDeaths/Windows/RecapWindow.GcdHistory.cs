@@ -87,16 +87,21 @@ public sealed partial class RecapWindow
             }
             if (!gcdTextures.TryGetValue(s.Icon, out var tex))
                 gcdTextures[s.Icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(s.Icon));
-            if (tex.GetWrapOrDefault() is not { } wrap) continue;
+            if (!tex.TryGetWrap(out var wrap, out var error))
+            {
+                if (error == null) hud?.Animate(); // Still loading; don't cache an empty icon.
+                continue;
+            }
             var art = GcdIconLayout.FitArtwork(wrap.Size, s.Size);
             var first = pos + (new Vector2(s.Size) - art) / 2;
             draw.AddImage(wrap.Handle, first, first + art);
+            if (s.InRaidBuffs || s.InPersonalBuffs) hud?.Animate();
             if (s.InRaidBuffs)
                 DrawGcdGlow(draw, pos.X, pos.X + s.Size, pos.Y - 2, gold);
             if (s.InPersonalBuffs)
                 DrawGcdGlow(draw, pos.X, pos.X + s.Size, pos.Y + s.Size + 3, cyan);
             if (canHover && mouse.X >= pos.X && mouse.X < pos.X + s.Size && mouse.Y >= pos.Y && mouse.Y < pos.Y + s.Size)
-                SetThemedTooltip(s.Name + (s.Weave ? " (weave)" : " (GCD)") + (s.InRaidBuffs ? "\nDuring raid buffs" : "") +
+                ShowGcdTooltip(hud, s.Name + (s.Weave ? " (weave)" : " (GCD)") + (s.InRaidBuffs ? "\nDuring raid buffs" : "") +
                     (s.InPersonalBuffs ? "\nBuffed by your one-minute effect" : ""));
         }
     }

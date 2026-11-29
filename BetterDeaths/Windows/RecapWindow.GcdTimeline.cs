@@ -34,6 +34,12 @@ public sealed partial class RecapWindow
     private double gcdDemoTime = 5;
     private bool gcdDemoPlaying = true;
 
+    internal static void ShowGcdTooltip(GcdHudNode? hud, string text)
+    {
+        if (hud == null) SetThemedTooltip(text);
+        else hud.Tooltip = text; // ImGui tooltips must still be presented between texture paints.
+    }
+
     private void DrawGcdTimelineSettings()
     {
         var config = plugin.Configuration;
@@ -128,6 +134,7 @@ public sealed partial class RecapWindow
         GcdBurstWindow.Collect(gcdBuffSpans, gcdBurstWindows, now, gcdDemoSeconds);
         foreach (var window in gcdBurstWindows)
         {
+            hud?.Animate();
             var left = Math.Max(start.X, nowX - (float)(now - window.Start) * scale);
             var right = nowX - (float)(now - Math.Min(now, window.End)) * scale;
             if (right <= left) continue;
@@ -140,6 +147,7 @@ public sealed partial class RecapWindow
         var cyan = GcdCyanPulse(now);
         foreach (var window in gcdBurstWindows)
         {
+            hud?.Animate();
             var left = Math.Max(start.X, nowX - (float)(now - window.Start) * scale);
             var right = nowX - (float)(now - Math.Min(now, window.End)) * scale;
             DrawGcdGlow(draw, left, right, bandY + 13, window.IsActive(now) ? cyan : cyan with { Halo = 0 });
@@ -150,7 +158,7 @@ public sealed partial class RecapWindow
             var pos = new Vector2(nowX - (float)(now - span.Start) * scale - 5, bandY + 8);
             var meta = plugin.GcdStatusMetadata(span.Buff.Id);
             if (DrawIcon(meta.Icon, pos, 10) && HoverIcon(pos, 10))
-                SetThemedTooltip(meta.Name + BuffLabel(span.Buff));
+                ShowGcdTooltip(hud, meta.Name + BuffLabel(span.Buff));
         }
         foreach (var span in gcdBuffSpans)
             if (span.Contains(at)) gcdVisibleBuffs.Add(span.Buff);
@@ -163,7 +171,7 @@ public sealed partial class RecapWindow
             var meta = plugin.GcdStatusMetadata(buff.Id);
             var pos = new Vector2(start.X + 3 + i * (GcdBuffIcon + 2), bandY + 19);
             if (DrawIcon(meta.Icon, pos, GcdBuffIcon) && HoverIcon(pos, GcdBuffIcon))
-                SetThemedTooltip(meta.Name + BuffLabel(buff));
+                ShowGcdTooltip(hud, meta.Name + BuffLabel(buff));
         }
         if (icons < gcdVisibleBuffs.Count)
         {
@@ -218,6 +226,7 @@ public sealed partial class RecapWindow
         void DrawClip(GcdClip clip)
         {
             if (clip.End > now || clip.End <= now - gcdDemoSeconds) return;
+            hud?.Animate();
             var left = nowX - (float)Math.Min(gcdDemoSeconds, now - clip.Start) * scale;
             var right = nowX - (float)(now - clip.End) * scale;
             DrawGcdGlow(draw, left, right, clipY, GcdBarGlow(now - clip.End, red: true));
@@ -240,10 +249,8 @@ public sealed partial class RecapWindow
 
         void ShowBuffList()
         {
-            ImGui.BeginTooltip();
-            foreach (var buff in gcdVisibleBuffs)
-                ImGui.TextUnformatted(plugin.GcdStatusMetadata(buff.Id).Name + BuffLabel(buff));
-            ImGui.EndTooltip();
+            ShowGcdTooltip(hud, string.Join("\n", gcdVisibleBuffs.ConvertAll(buff =>
+                plugin.GcdStatusMetadata(buff.Id).Name + BuffLabel(buff))));
         }
 
         static string BuffLabel(GcdBuff buff) => buff.Personal
@@ -268,6 +275,8 @@ public sealed partial class RecapWindow
             var x = nowX - age * scale;
             var pos = new Vector2(x - size * .5f, weave ? start.Y + 4 : gcdY);
             var drewIcon = DrawIcon(icon, pos, size);
+            if (x + size * .5f >= start.X || cast > 0 && x + cast * scale >= start.X)
+                hud?.Animate();
             if (drewIcon && !weave && inBuffs && outcome == GcdOutcome.Confirmed)
                 DrawGcdGlow(draw, pos.X, pos.X + size, pos.Y - 2, gold);
             if (cast > 0)
@@ -279,7 +288,7 @@ public sealed partial class RecapWindow
             if (drewIcon && outcome == GcdOutcome.Interrupted)
                 Line(pos, pos + new Vector2(size), ImGui.GetColorU32(DamageColor), 2);
             if (drewIcon && HoverIcon(pos, size))
-                SetThemedTooltip(name + (outcome switch { GcdOutcome.Casting => " (casting)", GcdOutcome.Interrupted => " (interrupted)",
+                ShowGcdTooltip(hud, name + (outcome switch { GcdOutcome.Casting => " (casting)", GcdOutcome.Interrupted => " (interrupted)",
                     GcdOutcome.Unconfirmed => " (unconfirmed)", _ => weave ? " (weave)" : " (GCD)" }));
         }
     }
