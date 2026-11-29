@@ -57,6 +57,12 @@ Teammate timers depend on captured uses and level-aware recharge rules. Abilitie
 
 **HUD** also contains **DPS Meter** and **Death Window**. Select **Walkthrough** in the main header for an in-game tour, or read the [Party Cooldowns help page](https://nainaiowo.github.io/better-deaths/help/cooldowns.html#party-cooldowns).
 
+## HUD: GCD Timeline and GCD History
+
+Open `/bd` and choose **HUD > GCD Timeline** to preview both views. Use `/gcdt` for a moving timeline of your casts and weaves: a thin red line marks only the time a weave held up your next queued GCD. A gold band marks raid buff windows.
+
+Use `/gcdh` for a strip of recent actions, newest on the right. It stays put while you are idle. A gold strip above an icon marks an action used under a raid buff or against an enemy with a tracked raid debuff. Both views are optional and can be used together. See the [GCD Timeline and History guide](https://nainaiowo.github.io/better-deaths/help/gcd.html#gcd-timeline) for examples and layout settings.
+
 ## Privacy And Data
 
 Better Deaths does not upload your data. It has no upload functions, telemetry, analytics, webhook, feedback endpoint, or hidden network reporting built into the plugin.
@@ -98,10 +104,14 @@ Name Redaction helps with screenshots and shared display, but local saved pull f
 /bd
 /bdw
 /bdm
+/gcdt
+/gcdh
 /bdr
 ```
 
 `/bdw` toggles the Death Window. `/bdm` toggles the DPS Meter widget without stopping capture or resetting the encounter.
+
+`/gcdt` toggles GCD Timeline. `/gcdh` toggles GCD History. Each changes only its own view.
 
 `/bdr` resets the active DPS meter encounter in the overworld, saving the result before starting fresh on the next damage. It is unavailable inside duties and does not delete saved encounters.
 

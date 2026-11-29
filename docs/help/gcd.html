@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GCD Timeline and GCD History | Better Deaths Help</title>
+  <meta name="description" content="Read your own actions, weave delays, and raid buff windows in two optional HUD views.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://nainaiowo.github.io/better-deaths/help/gcd.html">
+  <link rel="icon" href="../assets/icon.png" type="image/png">
+  <link rel="stylesheet" href="help.css">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="GCD Timeline and GCD History | Better Deaths Help">
+  <meta property="og:description" content="Read your own actions, weave delays, and raid buff windows in two optional HUD views.">
+  <meta property="og:url" content="https://nainaiowo.github.io/better-deaths/help/gcd.html">
+  <meta property="og:image" content="https://nainaiowo.github.io/better-deaths/assets/icon.png">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to help content</a>
+  <header class="site-header">
+    <a class="brand" href="../" aria-label="Better Deaths home">
+      <img src="../assets/icon.png" alt="">
+      <span><strong>Better Deaths</strong><small>Help Center</small></span>
+    </a>
+    <div class="header-search" role="search" aria-label="Help search">
+      <label class="sr-only" for="help-search">Search Better Deaths help</label>
+      <span class="search-icon" aria-hidden="true"></span>
+      <input id="help-search" type="search" placeholder="Search help" autocomplete="off" aria-controls="search-results" aria-expanded="false">
+      <kbd>/</kbd>
+      <div id="search-results" class="search-results" hidden></div>
+    </div>
+    <nav class="header-links" aria-label="Site links">
+      <a href="../#install">Install</a>
+      <a href="https://github.com/Nainaiowo/better-deaths">GitHub</a>
+    </nav>
+    <button class="menu-button" type="button" aria-label="Open help navigation" aria-expanded="false" aria-controls="help-sidebar">
+      <span></span><span></span><span></span>
+    </button>
+  </header>
+  <div class="help-layout">
+    <aside id="help-sidebar" class="sidebar" aria-label="Help topics">
+      <nav aria-label="Help topic links">
+        <p class="nav-label">Get started</p>
+        <a href="index.html#start">Start here</a>
+        <a href="index.html#first-review">Your first review</a>
+        <p class="nav-label">Features</p>
+        <a href="review.html#review">Review</a>
+        <a href="review.html#what-if">What-if</a>
+        <a href="replay.html#replay">Replay <span class="nav-badge">Beta</span></a>
+        <a href="analyzer.html#analyzer">WTF.DIG Analyzer</a>
+        <a href="widget.html#current-pull">Death Window</a>
+        <a href="meter.html#meter">DPS Meter</a>
+        <a href="cooldowns.html#party-cooldowns">Party Cooldowns</a>
+        <a href="foodcheck.html#food-check">Food Check</a>
+        <a href="gcd.html#gcd-timeline" aria-current="page">GCD Timeline and History</a>
+        <p class="nav-label">Setup</p>
+        <a href="settings.html#options">Options</a>
+        <a href="settings.html#customize">Customize</a>
+        <a href="settings.html#data">Data &amp; privacy</a>
+        <p class="nav-label">Support</p>
+        <a href="troubleshooting.html#troubleshooting">Troubleshooting</a>
+        <a href="troubleshooting.html#commands">Commands</a>
+        <a href="troubleshooting.html#glossary">Glossary</a>
+      </nav>
+      <div class="sidebar-support">
+        <strong>Still stuck?</strong>
+        <p>Report the pull number and what you expected to see.</p>
+        <a href="https://github.com/Nainaiowo/better-deaths/issues">Open an issue</a>
+      </div>
+    </aside>
+    <main id="main-content">
+      <section id="gcd-timeline" class="guide-section searchable" data-search-title="GCD Timeline" data-search-keywords="gcdt clipping delay weave cast interrupted raid buffs">
+        <div class="section-heading">
+          <p class="eyebrow">HUD</p>
+          <h1 class="page-title">GCD Timeline and GCD History</h1>
+          <p>Use Timeline to see <em>when</em> you pressed something. Use History to see <em>what came next</em>. Both show your own actions, not your party's.</p>
+        </div>
+        <div class="scope-note" role="note">
+          <strong>Turn on either view, or both</strong>
+          <span>Open <code>/bd</code> and choose <strong>HUD &gt; GCD Timeline</strong>. Both views start off. Use <code>/gcdt</code> for Timeline or <code>/gcdh</code> for History; running the same command again hides just that view. The settings previews use sample actions, so you can try them without entering combat.</span>
+        </div>
+        <h2>Read the moving timeline</h2>
+        <p>A global cooldown (GCD) is the shared wait between most weaponskills and spells. A weave is an ability you use during that wait. The timeline shows the last 3 to 10 seconds, including instant actions, casts, and interruptions.</p>
+        <div class="setting-table labeled">
+          <div class="setting-row"><strong>Thin red line</strong><span>You had queued your next GCD, but a weave was still finishing. Only the time it held up the queued action is red. If the weave finished in time, or you waited before pressing the next GCD, that gap is not marked as clipping.</span></div>
+          <div class="setting-row"><strong>Gold band</strong><span>At least one tracked raid buff on you or qualifying debuff on an enemy was active. The band pulses until the last effect ends. With click-through off, hover over a point on the timeline to see which effects were active then.</span></div>
+        </div>
+      </section>
+      <section id="gcd-history" class="guide-section searchable" data-search-title="GCD History" data-search-keywords="gcdh order strip gold icon pause divider dokumori">
+        <h2>Read the history strip</h2>
+        <p>Your newest action is on the right. The icons stay in place while you are idle. Weaves have their own icon size so they are easy to distinguish from GCDs.</p>
+        <p>A pulsing gold strip above an icon means you had a tracked raid buff, or the action hit an enemy with a tracked raid debuff such as Dokumori. The mark stays with that action even after the buff ends; it does not mean the buff is still active.</p>
+        <p>Use <strong>Pause divider</strong> to separate groups of actions after a gap. Set it to 0 to turn it off. A divider marks a pause, not a clipped weave.</p>
+      </section>
+      <section id="gcd-layout" class="guide-section">
+        <h2>Set up your HUD</h2>
+        <p>Turn off <strong>Lock and click through</strong> for the view you want to move. Drag it into place and use the corner handle to change its width. Lock it again to hide the handle and pass clicks through to the game.</p>
+        <p>Each view has its own icon sizes and <strong>Show weaves</strong> setting. Both use your Better Deaths theme and share the <strong>GCD background transparency</strong> slider. They sit behind game and plugin windows and are hidden in PvP.</p>
+      </section>
+    </main>
+  </div>
+  <script src="help.js"></script>
+</body>
+</html>
