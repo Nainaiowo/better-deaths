@@ -28,6 +28,22 @@ public sealed partial class RecapWindow
             3 + 3 * pulse, 2);
     }
 
+    private static void DrawGcdHealingEdge(ImDrawListPtr draw, Vector2 pos, float size, double now)
+    {
+        var pulse = (float)(.5 + .5 * Math.Cos(now * Math.Tau / 1.7));
+        var halo = ((uint)(38 + 213 * pulse) << 24) | 0x004eff3cu;
+        var clear = halo & 0x00ffffffu;
+        var (core, body, reach) = GcdIconLayout.HealingEdge(size, pulse);
+        // Only two pixels extend into the three-pixel gap between History icons.
+        draw.AddRectFilledMultiColor(pos - new Vector2(2, 0), pos + new Vector2(0, size),
+            clear, halo, halo, clear);
+        draw.AddRectFilledMultiColor(pos + new Vector2(body, 0), pos + new Vector2(reach, size),
+            halo, clear, clear, halo);
+        draw.AddRectFilled(pos, pos + new Vector2(body, size), 0xff26ab30u);
+        var hot = Vector4.Lerp(new(.25f, .86f, .30f, 1), new(.85f, 1, .75f, 1), pulse);
+        draw.AddRectFilled(pos, pos + new Vector2(core, size), ImGui.ColorConvertFloat4ToU32(hot));
+    }
+
     // Only grow vertically: the two horizontal endpoints still mean exact times or icon edges.
     private static void DrawGcdGlow(ImDrawListPtr draw, float left, float right, float y, GcdGlow glow)
     {

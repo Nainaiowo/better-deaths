@@ -9,7 +9,7 @@ namespace BetterDeaths.Windows;
 
 public sealed partial class RecapWindow
 {
-    private readonly record struct DemoAction(uint Id, string Name, float Start, float Cast = 0, bool Weave = false, bool Interrupted = false);
+    private readonly record struct DemoAction(uint Id, string Name, float Start, float Cast = 0, bool Weave = false, bool Interrupted = false, bool Healing = false);
     private const float GcdDemoPeriod = 15;
     private static readonly DemoAction[] GcdDemo =
     [
@@ -21,7 +21,7 @@ public sealed partial class RecapWindow
         new(7384, "Holy Spirit", 6.2f, 1.5f),
         new(15, "Riot Blade", 8.7f),
         new(16461, "Intervene", 9.4f, Weave: true),
-        new(7384, "Holy Spirit", 11.2f, 1.5f),
+        new(3541, "Clemency", 11.2f, 1.5f, Healing: true),
     ];
     private readonly Dictionary<uint, ISharedImmediateTexture> gcdTextures = [];
     private readonly Dictionary<(uint, bool), (string Name, uint Icon, bool Weave, bool Auto)> gcdMetadata = [];
@@ -205,7 +205,7 @@ public sealed partial class RecapWindow
                 if (meta.Auto || meta.Icon == 0) continue;
                 var age = (float)Math.Max(0, now - e.Start);
                 DrawEntry(meta.Name, meta.Icon, meta.Weave, age,
-                    e.Outcome == GcdOutcome.Casting ? age : (float)(e.End - e.Start), e.Outcome, e.InRaidBuffs);
+                    e.Outcome == GcdOutcome.Casting ? age : (float)(e.End - e.Start), e.Outcome, e.InRaidBuffs, e.InHealingBuffs);
             }
         }
         else
@@ -218,7 +218,7 @@ public sealed partial class RecapWindow
                 if (age <= gcdDemoSeconds + a.Cast + 1)
                     DrawEntry(a.Name, GcdMetadata(a.Id, false).Icon, a.Weave, age, Math.Min(a.Cast, age),
                         age < a.Cast ? GcdOutcome.Casting : a.Interrupted ? GcdOutcome.Interrupted : GcdOutcome.Confirmed,
-                        a.Start + a.Cast is >= 2 and < 11);
+                        !a.Healing && a.Id != 20 && a.Start + a.Cast is >= 2 and < 11, a.Healing);
             }
         }
         if (hud == null) draw.PopClipRect();
@@ -269,15 +269,17 @@ public sealed partial class RecapWindow
             return true;
         }
 
-        void DrawEntry(string name, uint icon, bool weave, float age, float cast, GcdOutcome outcome, bool inBuffs)
+        void DrawEntry(string name, uint icon, bool weave, float age, float cast, GcdOutcome outcome, bool inBuffs, bool healing = false)
         {
             var size = weave ? weaveSize : gcdDemoSize;
             var x = nowX - age * scale;
             var pos = new Vector2(x - size * .5f, weave ? start.Y + 4 : gcdY);
             var drewIcon = DrawIcon(icon, pos, size);
+            if (drewIcon && healing && outcome == GcdOutcome.Confirmed)
+                DrawGcdHealingEdge(draw, pos, size, now);
             if (x + size * .5f >= start.X || cast > 0 && x + cast * scale >= start.X)
                 hud?.Animate();
-            if (drewIcon && !weave && inBuffs && outcome == GcdOutcome.Confirmed)
+            if (drewIcon && inBuffs && outcome == GcdOutcome.Confirmed)
                 DrawGcdGlow(draw, pos.X, pos.X + size, pos.Y - 2, gold);
             if (cast > 0)
             {
@@ -289,7 +291,8 @@ public sealed partial class RecapWindow
                 Line(pos, pos + new Vector2(size), ImGui.GetColorU32(DamageColor), 2);
             if (drewIcon && HoverIcon(pos, size))
                 ShowGcdTooltip(hud, name + (outcome switch { GcdOutcome.Casting => " (casting)", GcdOutcome.Interrupted => " (interrupted)",
-                    GcdOutcome.Unconfirmed => " (unconfirmed)", _ => weave ? " (weave)" : " (GCD)" }));
+                    GcdOutcome.Unconfirmed => " (unconfirmed)", _ => weave ? " (weave)" : " (GCD)" }) +
+                    (healing && outcome == GcdOutcome.Confirmed ? "\nIncreased healing or shielding" : ""));
         }
     }
 

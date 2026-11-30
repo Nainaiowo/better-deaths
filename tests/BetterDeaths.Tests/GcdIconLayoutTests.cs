@@ -5,6 +5,24 @@ namespace BetterDeaths.Tests;
 public sealed class GcdIconLayoutTests
 {
     [Theory]
+    [InlineData(12)] [InlineData(20)] [InlineData(48)] [InlineData(64)]
+    public void GreenPulseBrightensAndWidensWithoutCoveringTheIcon(float size)
+    {
+        var dim = GcdIconLayout.HealingEdge(size, 0);
+        var hot = GcdIconLayout.HealingEdge(size, 1);
+        Assert.True(hot.Core > dim.Core && hot.Body > dim.Body && hot.Reach > dim.Reach);
+        Assert.True(hot.Core < hot.Body && hot.Body < hot.Reach && hot.Reach <= size * .42f);
+    }
+
+    [Theory]
+    [InlineData(398, 240, 412, 258)] // crosses the HUD's right edge at 400
+    [InlineData(995, 790, 803, 720)] // flips at the actual screen corner
+    [InlineData(105, 205, 119, 223)] // nonzero viewport origin
+    public void TooltipUsesTheViewportRatherThanTheHud(float x, float y, float expectedX, float expectedY) =>
+        Assert.Equal(new Vector2(expectedX, expectedY),
+            GcdIconLayout.TooltipPosition(new(x, y), new(180, 60), new(100, 200), new(1000, 800)));
+
+    [Theory]
     [InlineData(100, 50, true)]
     [InlineData(262, 102, true)]
     [InlineData(99.9f, 60, false)]

@@ -234,7 +234,23 @@ internal sealed unsafe class GcdHudNode : IDisposable
     internal void Present()
     {
         image.Show(surface, ScreenPosition, paintedSize, editable);
-        if (canInspect && Tooltip != null) RecapWindow.ShowGcdTooltip(null, Tooltip);
+        if (!canInspect || drag.Active || Tooltip == null) return;
+
+        // Hover detection uses HUD-local coordinates. The popup belongs to the game viewport,
+        // never the HUD texture or its invisible input window.
+        var viewport = ImGui.GetMainViewport();
+        var pad = new Vector2(8, 5);
+        var min = viewport.WorkPos + new Vector2(4);
+        var max = viewport.WorkPos + viewport.WorkSize - new Vector2(4);
+        var wrap = Math.Clamp(max.X - min.X - 2 * pad.X, 1f, 450f);
+        var box = ImGui.CalcTextSize(Tooltip, false, wrap) + 2 * pad;
+        var pos = GcdIconLayout.TooltipPosition(ImGui.GetMousePos(), box, min, max);
+        var overlay = ImGui.GetForegroundDrawList(viewport);
+        overlay.PushClipRect(min, max, false);
+        overlay.AddRectFilled(pos, pos + box, ImGui.GetColorU32(ImGuiCol.PopupBg), 4);
+        overlay.AddRect(pos, pos + box, ImGui.GetColorU32(ImGuiCol.Border), 4);
+        overlay.AddText(ImGui.GetFont(), ImGui.GetFontSize(), pos + pad, ImGui.GetColorU32(ImGuiCol.Text), Tooltip, wrap);
+        overlay.PopClipRect();
     }
 
     private void FinishDrag()

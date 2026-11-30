@@ -20,26 +20,76 @@ public sealed partial class Plugin
 
     // Snapshot before the action's own effects are applied. Never use a bystander's
     // buff or the currently selected boss as a substitute for an action target.
-    private static unsafe bool GcdUseHasRaidBuff(uint source, FFXIVClientStructs.FFXIV.Client.Game.Character.Character* actor,
-        FFXIVClientStructs.FFXIV.Client.Game.Object.GameObjectId* targets, int count)
+    private unsafe (bool Gold, bool Green, bool SplitHeal) GcdUseBorders(uint source, Character* actor, uint action,
+        ActionEffectHandler.TargetEffects* effects, GameObjectId* targets, int count)
     {
-        if (actor != null && actor->EntityId == source && HasBuff(actor, false)) return true;
-        if (targets == null) return false;
+        if (actor == null || actor->EntityId != source || targets == null || effects == null) return default;
+        bool gold = false, green = false, splitHeal = false;
+        bool? casterGold = null, casterGreen = null;
         for (var i = 0; i < Math.Min(count, MaxActionEffectTargets); i++)
         {
             var id = GetEntityIdFromRawTargetId(targets[i]);
-            if (id == source || id is 0 or InvalidActorEntityId) continue;
-            if (ObjectTable.SearchByEntityId(id) is IBattleNpc { BattleNpcKind: BattleNpcSubKind.Combatant } enemy &&
-                HasBuff((FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)enemy.Address, true)) return true;
+            if (id is 0 or InvalidActorEntityId) continue;
+            var impact = new GcdTargetImpact();
+            foreach (ref readonly var e in effects[i].Effects)
+                impact.Read(action, (ActionEffectKind)e.Type, e.Value, e.Param3, e.Param4);
+            if (impact.SourceHeal && !green) green = BoostedOn(impact, actor, true);
+            if (!impact.Damage && !impact.Heal && !impact.Applied) continue;
+            if (impact.Damage && id != source) gold |= casterGold ??= HasRaid(actor, false);
+            if (action == GcdHealingRules.Pneuma && impact.Damage && id != source)
+                splitHeal |= casterGreen ??= HasCasterHealing(actor, action);
+            if (action == GcdHealingRules.PneumaHeal && impact.Heal) splitHeal = true;
+            if (gold && !impact.Heal) continue;
+            var obj = id == source ? null : ObjectTable.SearchByEntityId(id);
+            var target = id == source ? actor : obj is IBattleChara bc ? (Character*)bc.Address : null;
+            if (target == null || target->EntityId != id) continue;
+            if (!gold && obj is IBattleNpc { BattleNpcKind: BattleNpcSubKind.Combatant })
+            {
+                if (!impact.Damage && impact.Applied)
+                    foreach (ref readonly var e in effects[i].Effects)
+                        if ((e.Param4 & 0x80) == 0 && (ActionEffectKind)e.Type == ActionEffectKind.ApplyStatusEffectTarget &&
+                            IsPeriodicDamageStatus(e.Value)) { impact.Damage = true; break; }
+                if (impact.Damage) gold = impact.Gold((casterGold ??= HasRaid(actor, false)) || HasRaid(target, true));
+            }
+            if (impact.Heal && !green) green = BoostedOn(impact, target);
+            if (gold && green) break;
         }
-        return false;
+        return (gold, green, splitHeal);
 
-        static bool HasBuff(FFXIVClientStructs.FFXIV.Client.Game.Character.Character* character, bool enemy)
+        bool BoostedOn(GcdTargetImpact impact, Character* target, bool onSource = false)
+        {
+            // For a split heal, use the caster buff from the original spell, not the later packet.
+            casterGreen ??= action != GcdHealingRules.PneumaHeal && HasCasterHealing(actor, action);
+            return impact.Green(casterGreen.Value, !casterGreen.Value && HasRecipientHealing(target), onSource);
+        }
+
+        static bool HasRecipientHealing(Character* target)
+        {
+            foreach (ref readonly var s in Statuses(target))
+                if (s.RemainingTime > 0 && GcdHealingRules.RecipientIncreases(s.StatusId, target->Level)) return true;
+            return false;
+        }
+
+        static ReadOnlySpan<FFXIVClientStructs.FFXIV.Client.Game.Status> Statuses(Character* character)
         {
             var manager = character->GetStatusManager();
-            if (manager == null || manager->Owner != character) return false;
-            foreach (ref readonly var status in manager->Status)
+            if (manager == null || manager->Owner != character) return [];
+            var slots = manager->Status;
+            return slots[..Math.Min((int)manager->NumValidStatuses, slots.Length)];
+        }
+
+        static bool HasRaid(Character* character, bool enemy)
+        {
+            foreach (ref readonly var status in Statuses(character))
                 if (status.StatusId != 0 && new GcdBuff(status.StatusId, enemy).IsActiveRaidBuff(status.RemainingTime)) return true;
+            return false;
+        }
+
+        static bool HasCasterHealing(Character* character, uint action)
+        {
+            var spell = DataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>().GetRowOrDefault(action)?.ActionCategory.RowId == 2;
+            foreach (ref readonly var s in Statuses(character))
+                if (s.RemainingTime > 0 && GcdHealingRules.CasterIncreases(s.StatusId, action, spell)) return true;
             return false;
         }
     }
@@ -182,17 +232,12 @@ public sealed partial class Plugin
             if (gcdSeenTargets.Add(enemy.EntityId)) SampleStatuses(enemy, true);
         }
 
-        void SampleStatuses(IBattleChara actor, bool enemy)
+        unsafe void SampleStatuses(IBattleChara actor, bool enemy)
         {
-            var statuses = actor.StatusList;
-            for (var i = 0; i < statuses.Length; i++)
-            {
-                var s = statuses[i];
-                if (s == null || s.StatusId == 0) continue;
-                GcdBuffs.Observe(new(s.StatusId, enemy), now, s.RemainingTime);
-                if (enemy || actor.EntityId == player.EntityId)
-                    GcdBuffs.ObservePersonal(gcdBuffContext.Job, s.StatusId, enemy, s.SourceId == player.EntityId, now, s.RemainingTime);
-            }
+            var character = (BattleChara*)actor.Address;
+            if (character == null || character->EntityId != actor.EntityId) return;
+            GcdStatusReader.Observe(GcdBuffs, character->GetStatusManager(), (Character*)character,
+                gcdBuffContext.Job, player.EntityId, enemy, now);
         }
     }
 

@@ -292,11 +292,13 @@ public sealed partial class Plugin
         {
             var now = GcdTimelineHistory.Now;
             var inBuffs = false;
-            try { inBuffs = GcdUseHasRaidBuff(casterEntityId, casterPtr, targetEntityIds, header->NumTargets); }
-            catch (Exception ex) { Log.Debug(ex, "Could not read raid buffs for a GCD history action."); }
+            var green = false;
+            var splitHeal = false;
             var personal = false;
             if (header->ActionType == (byte)ActionType.Action)
             {
+                try { (inBuffs, green, splitHeal) = GcdUseBorders(casterEntityId, casterPtr, header->ActionId, effects, targetEntityIds, header->NumTargets); }
+                catch (Exception ex) { Log.Debug(ex, "Could not read GCD damage and healing highlights."); }
                 try
                 {
                     personal = GcdUseHasPersonalBuff(casterEntityId, casterPtr, header->ActionId, now,
@@ -307,7 +309,7 @@ public sealed partial class Plugin
                 catch (Exception ex) { Log.Debug(ex, "Could not read personal buffs for a GCD history action."); }
             }
             GcdHistory.Finish(casterEntityId, header->ActionId, header->ActionType == (byte)ActionType.Item,
-                now, header->SourceSequence, header->GlobalSequence, inRaidBuffs: inBuffs, inPersonalBuffs: personal);
+                now, header->SourceSequence, header->GlobalSequence, inRaidBuffs: inBuffs, inPersonalBuffs: personal, inHealingBuffs: green, splitHeal: splitHeal);
         }
 
         try

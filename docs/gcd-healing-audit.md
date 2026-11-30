@@ -1,0 +1,24 @@
+# GCD Timeline and History: healing highlights
+
+Gold above an icon means its damage landed under a tracked raid damage buff. Green on the left means at least one heal, new healing-over-time effect, or potency-based shield benefited from a healing boost. These are independent. An area heal does not need every recipient to be boosted. A raid buff can still appear on the time ruler while an individual healing icon has no gold.
+
+## PvE healer kit audit
+
+| Kit | Healing actions checked | What counts and what doesn't |
+| --- | --- | --- |
+| [White Mage](https://na.finalfantasyxiv.com/jobguide/whitemage/) | Cure family, Medica family, Regen, Solace, Rapture, Tetragrammaton, Assize, Divine Benison/Caress, Asylum, Plenary Indulgence, Liturgy, Benediction | Temperance boosts healing spells, not Assize. Enhanced Asylum increases healing received. Assize can earn both colors from different targets. Benediction fills HP; a healing boost does not make it stronger. Placing a field, bell, or Confession is not proof that a boosted heal landed. |
+| [Scholar](https://na.finalfantasyxiv.com/jobguide/scholar/) | Physick, Adloquium, Succor/Concitation, Manifestation/Accession, Lustrate, Indomitability, Excogitation, Fey Blessing/Union, Whispering Dawn, Soil, Seraph/Consolation, Seraphism | Fey/Seraphic Illumination and Dissipation boost spells; Recitation applies to its named actions, including Indomitability and Excogitation. Protraction boosts healing received, not its own max-HP increase. Deployment spreads an existing shield without recalculating it. Energy Drain returns a share of damage, not a cure of a given potency. |
+| [Astrologian](https://na.finalfantasyxiv.com/jobguide/astrologian/) | Benefic family, Helios family/Conjunction, Essential Dignity, Celestial Intersection/Opposition, Lady of Crowns, Ewer/Spire, Collective Unconscious, Earthly Star, Horoscope, Exaltation, Macrocosmos/Microcosmos, Synastry | Neutral Sect boosts spells, not abilities. Enhanced Benefic II is specific to Benefic II. The Arrow increases healing received; the Spire applies a shield. Macrocosmos deals damage now and heals later: arming the stored heal is not a heal. Star placement, a Synastry link and mitigation alone don't earn a border. |
+| [Sage](https://na.finalfantasyxiv.com/jobguide/sage/) | Diagnosis/Prognosis including Eukrasian versions, Druochole, Ixochole, Taurochole, Pepsis, Holos, Kerachole, Physis, Haima/Panhaima, Pneuma, Kardia and Philosophia | Philosophia boosts healing spells; its Eudaimonia follow-up is not a general outgoing potency buff. Zoe is restricted to its healing spells. Soteria is specific to the Kardia heal, not assigning a partner. Physis II applies both a regen and Autophysis; only Autophysis increases subsequent heals. Krasis belongs to the individual who received it. |
+
+[Bard's Nature's Minne](https://na.finalfantasyxiv.com/jobguide/bard/) counts on recipients who have the status, not on a party just because it contains a Bard. The same recipient check is used for Mantra, Magick Barrier, and Enhanced Thrill of Battle. A raise, a healer limit break, or a fixed-HP effect is not treated as scalable healing.
+
+## Capture and limits
+
+- Check the acting player and the recipients in the action result. Do not use the selected target or consult another party member's buffs as a substitute. Check status before processing the action's own new effects: e.g., Physis II does not credit itself for newly granting Autophysis.
+- Local logs showed separate target results for Assize's damage and healing, Eukrasian Diagnosis applying its shield to the patient, and Macrocosmos applying a setup status without an immediate heal.
+- Pneuma's damage and party heal used different action IDs and sequence numbers, about 0.58 seconds apart in the example. Keep its caster boost from the damaging spell; match the same player's confirmed heal within two seconds. No heal result means no green. This is a specific matching rule, not a timer applied to all healing.
+- The HUD is personal action history. A pet, ground effect, or delayed heal reported separately is not retroactively assigned to an earlier button based only on timing. This matters for fairy commands, Earthly Star, Liturgy, and secondary Kardia/Eudaimonia healing. The border is evidence of a qualifying effect, not a measurement of extra HP restored.
+- New healing checks are tied to local confirmed actions, not a separate per-frame party scan. The existing gold/cyan scan interval and drawing cap are unchanged.
+
+Action and status IDs were checked against the English [action descriptions](https://github.com/xivapi/ffxiv-datamining/blob/master/csv/en/ActionTransient.csv) and [status sheet](https://github.com/xivapi/ffxiv-datamining/blob/master/csv/en/Status.csv). Automated cases are in `GcdHealingBorderTests.cs`; verify appearance in-game separately.

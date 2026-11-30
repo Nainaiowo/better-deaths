@@ -2,7 +2,7 @@ using System;
 
 namespace BetterDeaths;
 
-internal readonly record struct GcdStripSlot(string Name, uint Icon, bool Weave, float X, float Size, float Divider, bool InRaidBuffs, bool InPersonalBuffs);
+internal readonly record struct GcdStripSlot(string Name, uint Icon, bool Weave, float X, float Size, float Divider, bool InRaidBuffs, bool InPersonalBuffs, bool InHealingBuffs = false);
 
 internal static class GcdHistoryStrip
 {
@@ -32,7 +32,7 @@ internal static class GcdHistoryStrip
             if (gap) right -= 8;
             var x = right - size;
             if (x < 5) break;
-            slots[count++] = new(m.Name, m.Icon, m.Weave, x, size, divider, e.InRaidBuffs, e.InPersonalBuffs);
+            slots[count++] = new(m.Name, m.Icon, m.Weave, x, size, divider, e.InRaidBuffs, e.InPersonalBuffs, e.InHealingBuffs);
             right = x - 3;
         }
         return count;

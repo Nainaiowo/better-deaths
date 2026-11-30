@@ -11,10 +11,18 @@ public sealed partial class RecapWindow
     private Func<uint, bool, (string Name, uint Icon, bool Weave, bool Auto)>? stripMetadata;
     private static class StripExample
     {
+        internal static readonly (uint Action, string Label, bool Raid, bool Personal, bool Heal)[] Key =
+        [
+            (9, "Damage under 2-minute raid buffs", true, false, false),
+            (15, "Damage under a 1-minute personal buff", false, true, false),
+            (24291, "Boosted heal or shield", false, false, true),
+            (3571, "Both damage and healing boosted", true, false, true),
+        ];
         internal static readonly GcdEvent[] Events = Array.ConvertAll(GcdDemo, a =>
             new GcdEvent(a.Id, false, a.Start, a.Start + a.Cast, a.Interrupted ? GcdOutcome.Interrupted : GcdOutcome.Confirmed,
-                InRaidBuffs: !a.Interrupted && a.Start + a.Cast is >= 2 and < 11,
-                InPersonalBuffs: !a.Interrupted && a.Start + a.Cast is > 3.15f and < 10));
+                InRaidBuffs: !a.Interrupted && !a.Healing && a.Id != 20 && a.Start + a.Cast is >= 2 and < 11,
+                InPersonalBuffs: !a.Interrupted && !a.Healing && a.Start + a.Cast is > 3.15f and < 10,
+                InHealingBuffs: a.Healing));
     }
 
     private Vector4 GcdHudSurface()
@@ -43,6 +51,7 @@ public sealed partial class RecapWindow
         { c.GcdHistoryLocked = locked; plugin.SaveConfiguration(); }
         ImGui.TextUnformatted("Preview");
         DrawGcdStrip(null);
+        DrawGcdHistoryKey();
         var size = c.GcdHistoryIconSize;
         if (ImGui.SliderInt("GCD icon size (spells and weaponskills)##HistoryStrip", ref size, 20, 64, "%d px", ImGuiSliderFlags.AlwaysClamp)) c.GcdHistoryIconSize = size;
         if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
@@ -52,6 +61,34 @@ public sealed partial class RecapWindow
         var gap = c.GcdHistoryBreakSeconds;
         if (ImGui.SliderInt("Pause divider##HistoryStrip", ref gap, 0, 30, gap == 0 ? "Off" : "%d s", ImGuiSliderFlags.AlwaysClamp)) c.GcdHistoryBreakSeconds = gap;
         if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
+    }
+
+    private void DrawGcdHistoryKey()
+    {
+        var size = MathF.Round(ImGui.GetFontSize() * 1.6f);
+        var cellHeight = size + 20;
+        var widest = 0f;
+        foreach (var example in StripExample.Key) widest = Math.Max(widest, ImGui.CalcTextSize(example.Label).X);
+        var needed = size + widest +
+            ImGui.GetStyle().ItemSpacing.X + 2 * ImGui.GetStyle().CellPadding.X + 8;
+        var width = ImGui.GetContentRegionAvail().X;
+        var columns = width >= needed * 4 ? 4 : width >= needed * 2 ? 2 : 1;
+        if (!ImGui.BeginTable("##GcdHistoryGlowKey", columns, ImGuiTableFlags.SizingStretchSame)) return;
+        var gold = GcdBarGlow(gcdDemoTime);
+        var cyan = GcdCyanPulse(gcdDemoTime);
+        foreach (var example in StripExample.Key)
+        {
+            ImGui.TableNextColumn();
+            var pos = ImGui.GetCursorScreenPos();
+            ImGui.Dummy(new(size + 4, cellHeight));
+            var meta = GcdMetadata(example.Action, false);
+            DrawStripIcon(ImGui.GetWindowDrawList(), pos + new Vector2(2, 9), size, meta.Icon,
+                example.Raid, example.Personal, example.Heal, gcdDemoTime, gold, cyan, null);
+            ImGui.SameLine();
+            ImGui.SetCursorScreenPos(new(ImGui.GetCursorScreenPos().X, pos.Y + (cellHeight - ImGui.GetTextLineHeight()) * .5f));
+            ImGui.TextWrapped(example.Label);
+        }
+        ImGui.EndTable();
     }
 
     internal void DrawGcdStrip(GcdHudNode? hud)
@@ -85,24 +122,32 @@ public sealed partial class RecapWindow
                 var color = ImGui.ColorConvertFloat4ToU32(gcdPalette.Tick);
                 draw.AddRectFilled(a, b, color);
             }
-            if (!gcdTextures.TryGetValue(s.Icon, out var tex))
-                gcdTextures[s.Icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(s.Icon));
-            if (!tex.TryGetWrap(out var wrap, out var error))
-            {
-                if (error == null) hud?.Animate(); // Still loading; don't cache an empty icon.
-                continue;
-            }
-            var art = GcdIconLayout.FitArtwork(wrap.Size, s.Size);
-            var first = pos + (new Vector2(s.Size) - art) / 2;
-            draw.AddImage(wrap.Handle, first, first + art);
-            if (s.InRaidBuffs || s.InPersonalBuffs) hud?.Animate();
-            if (s.InRaidBuffs)
-                DrawGcdGlow(draw, pos.X, pos.X + s.Size, pos.Y - 2, gold);
-            if (s.InPersonalBuffs)
-                DrawGcdGlow(draw, pos.X, pos.X + s.Size, pos.Y + s.Size + 3, cyan);
+            if (!DrawStripIcon(draw, pos, s.Size, s.Icon, s.InRaidBuffs, s.InPersonalBuffs, s.InHealingBuffs,
+                    now, gold, cyan, hud)) continue;
             if (canHover && mouse.X >= pos.X && mouse.X < pos.X + s.Size && mouse.Y >= pos.Y && mouse.Y < pos.Y + s.Size)
                 ShowGcdTooltip(hud, s.Name + (s.Weave ? " (weave)" : " (GCD)") + (s.InRaidBuffs ? "\nDuring raid buffs" : "") +
-                    (s.InPersonalBuffs ? "\nBuffed by your one-minute effect" : ""));
+                    (s.InPersonalBuffs ? "\nBuffed by your one-minute effect" : "") +
+                    (s.InHealingBuffs ? "\nIncreased healing or shielding" : ""));
         }
+    }
+
+    private bool DrawStripIcon(ImDrawListPtr draw, Vector2 pos, float size, uint icon, bool raid, bool personal,
+        bool healing, double now, GcdGlow gold, GcdGlow cyan, GcdHudNode? hud)
+    {
+        if (!gcdTextures.TryGetValue(icon, out var tex))
+            gcdTextures[icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(icon));
+        if (!tex.TryGetWrap(out var wrap, out var error))
+        {
+            if (error == null) hud?.Animate();
+            return false;
+        }
+        var art = GcdIconLayout.FitArtwork(wrap.Size, size);
+        var first = pos + (new Vector2(size) - art) / 2;
+        draw.AddImage(wrap.Handle, first, first + art);
+        if (raid || personal || healing) hud?.Animate();
+        if (healing) DrawGcdHealingEdge(draw, pos, size, now);
+        if (raid) DrawGcdGlow(draw, pos.X, pos.X + size, pos.Y - 2, gold);
+        if (personal) DrawGcdGlow(draw, pos.X, pos.X + size, pos.Y + size + 3, cyan);
+        return true;
     }
 }

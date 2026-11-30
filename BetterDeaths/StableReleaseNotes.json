@@ -1,5 +1,25 @@
 [
   {
+    "Version": "1.0.0.82",
+    "Sections": [
+      {
+        "Title": "Boosted Healing",
+        "Bullets": [
+          { "Text": "GCD Timeline and GCD History now show a pulsing green glow on the left edge of an action when a healing buff strengthens its heal or shield. For example, Eukrasian Diagnosis can glow green under Philosophia, or when cast on someone with Krasis or Nature's Minne.", "Highlight": true },
+          { "Text": "Healing-only actions no longer receive gold or cyan damage highlights. Actions that both deal damage and heal, such as Assize or Pneuma, can show both highlights when both effects were boosted." }
+        ]
+      },
+      {
+        "Title": "GCD Timeline & History",
+        "Bullets": [
+          { "Text": "Added a visual key below the GCD History preview: gold for two-minute raid buffs, cyan for one-minute personal buffs, and green for boosted healing or shielding." },
+          { "Text": "Fixed tooltips getting cut off at the edges of the standalone Timeline and History windows." },
+          { "Text": "Buff tracking now uses less memory without changing which buffs are tracked or when their indicators appear." }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.81",
     "Sections": [
       {

@@ -7,7 +7,8 @@ namespace BetterDeaths;
 
 internal enum GcdOutcome { Casting, Confirmed, Interrupted, Unconfirmed }
 internal readonly record struct GcdEvent(uint Id, bool Item, double Start, double End, GcdOutcome Outcome,
-    ushort Sequence = 0, uint Packet = 0, bool InRaidBuffs = false, bool InPersonalBuffs = false);
+    ushort Sequence = 0, uint Packet = 0, bool InRaidBuffs = false, bool InPersonalBuffs = false, bool InHealingBuffs = false,
+    bool SplitCasterBoost = false);
 
 internal sealed class GcdTimelineHistory
 {
@@ -65,12 +66,28 @@ internal sealed class GcdTimelineHistory
         }
     }
 
-    internal void Finish(uint id, uint action, bool item, double now, ushort sequence, uint packet, bool interrupted = false, bool inRaidBuffs = false, bool inPersonalBuffs = false)
+    internal void Finish(uint id, uint action, bool item, double now, ushort sequence, uint packet, bool interrupted = false, bool inRaidBuffs = false, bool inPersonalBuffs = false, bool inHealingBuffs = false, bool splitHeal = false)
     {
         if (!Tracks(id) || action == 0) return;
         lock (events)
         {
             if (!Tracks(id)) return;
+            // The game emits Pneuma's party heal as a separate action, not a second button press.
+            if (action == GcdHealingRules.PneumaHeal && !item && !interrupted)
+            {
+                for (var i = events.Count - 1; i >= 0; i--)
+                {
+                    var spell = events[i];
+                    if (spell.Id != GcdHealingRules.Pneuma || spell.Item || spell.Outcome != GcdOutcome.Confirmed ||
+                        now - spell.End is < 0 or > 2) continue;
+                    if (GcdHealingRules.BoostedHeal(splitHeal, spell.SplitCasterBoost, inHealingBuffs) && !spell.InHealingBuffs)
+                    {
+                        events[i] = spell with { InHealingBuffs = true };
+                        Interlocked.Increment(ref revision);
+                    }
+                    return;
+                }
+            }
             for (var i = events.Count - 1; i >= 0 && (sequence != 0 || packet != 0); i--)
             {
                 var old = events[i];
@@ -84,13 +101,13 @@ internal sealed class GcdTimelineHistory
                 var old = events[i];
                 if (old.Id != action || old.Item || !(old.Outcome == GcdOutcome.Casting ||
                     old.Outcome == GcdOutcome.Unconfirmed && now - old.End <= 1)) continue;
-                events[i] = old with { End = now, Outcome = outcome, Sequence = sequence, Packet = packet, InRaidBuffs = !interrupted && inRaidBuffs, InPersonalBuffs = !interrupted && inPersonalBuffs };
+                events[i] = old with { End = now, Outcome = outcome, Sequence = sequence, Packet = packet, InRaidBuffs = !interrupted && inRaidBuffs, InPersonalBuffs = !interrupted && inPersonalBuffs, InHealingBuffs = !interrupted && inHealingBuffs, SplitCasterBoost = action == GcdHealingRules.Pneuma && !interrupted && splitHeal };
                 if (pending == i) pending = -1;
                 Interlocked.Increment(ref revision);
                 return;
             }
             if (!interrupted || observedCast == 0)
-                Add(new(action, item, now, now, outcome, sequence, packet, !interrupted && inRaidBuffs, !interrupted && inPersonalBuffs));
+                Add(new(action, item, now, now, outcome, sequence, packet, !interrupted && inRaidBuffs, !interrupted && inPersonalBuffs, !interrupted && inHealingBuffs, action == GcdHealingRules.Pneuma && !interrupted && splitHeal));
         }
     }
 
