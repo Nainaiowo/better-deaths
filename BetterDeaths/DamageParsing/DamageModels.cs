@@ -80,6 +80,9 @@ internal sealed record DamageStatusSnapshot(
     // Action-effect strength and status-list stacks are different wire fields.
     public byte? AppliedParameter { get; init; }
 
+    // Matching cast evidence consulted by raid attribution after the status slot has changed.
+    internal byte? RaidCreditAppliedParameter { get; init; }
+
     public byte? StatusSlot { get; init; }
 
     public uint? ApplicationSequence { get; init; }
@@ -146,7 +149,10 @@ internal sealed record DamageEffectResult(
     DateTime SeenAtUtc,
     uint ActionSequence,
     DamageActorIdentity Target,
-    DamageHpSnapshot Snapshot);
+    DamageHpSnapshot Snapshot)
+{
+    public byte? RelatedTargetIndex { get; init; }
+}
 
 internal sealed record DamageActionPacket(
     long PacketSequence,
@@ -164,6 +170,8 @@ internal sealed record DamageActionPacket(
     public double? DirectPotency { get; init; }
 
     public double? HealingPotency { get; init; }
+
+    public bool HasDamageConfirmations { get; init; }
 
     public double? SecondaryTargetPotencyMultiplier { get; init; }
 
@@ -216,6 +224,8 @@ internal sealed record DamageStatusApplication(
     bool IsReactiveDamage,
     bool IsRemoval)
 {
+    public DateTime? CapturedAtUtc { get; init; }
+
     public DamageStatusObservationKind ObservationKind { get; init; }
 
     public uint? ApplicationSequence { get; init; }
@@ -259,6 +269,18 @@ internal sealed record DamageStatusApplication(
     public bool HasTargetStatusSnapshot { get; init; }
 }
 
+internal sealed class PeriodicTargetDeathCheck(uint targetId, uint maxHp, DateTime serverTime)
+{
+    private volatile bool cleared;
+    public uint TargetId { get; } = targetId;
+    public uint MaxHp { get; } = maxHp;
+    public DateTime ServerTime { get; } = serverTime;
+    public int Samples { get; set; }
+    public int? LastStatusCount { get; set; }
+    public bool Cleared => cleared;
+    public void ConfirmCleared() => cleared = true;
+}
+
 internal sealed record PeriodicDamageTick(
     long PacketSequence,
     DateTime SeenAtUtc,
@@ -272,7 +294,18 @@ internal sealed record PeriodicDamageTick(
     public DateTime? CapturedAtUtc { get; init; }
 
     public DamageHpSnapshot? TargetHp { get; init; }
+
+    public PeriodicTargetDeathCheck? TargetDeathCheck { get; init; }
+
+    public bool TargetStatusesClearedOnDeath => TargetDeathCheck?.Cleared == true;
+
+    public IReadOnlyList<PeriodicStatusObservation> TargetEffects { get; init; } = [];
+
+    // Null means the enemy's status list could not be read at this tick.
+    public IReadOnlyList<DamageStatusSnapshot>? ObservedTargetStatuses { get; init; }
 }
+
+internal readonly record struct PeriodicStatusObservation(uint StatusId, uint SourceId, byte? Slot, float RemainingTime);
 
 internal sealed record DamageActionTarget(
     int TargetIndex,
@@ -342,9 +375,24 @@ internal sealed record ParsedDamageEvent(
 
     public bool PeriodicMeterUsesEstimate { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<DamageStatusSnapshot>? WildfireApplicationDebuffs { get; init; }
+
     public string? PeriodicEstimateUnavailableReason { get; init; }
 
+    // Null denotes a capture without an independent action confirmation stream.
+    public double? ConfirmedRaidAmount { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExcludedFromPersonalMeter { get; init; }
+
     public double RawMeterAmount => MeterAmount ?? Amount;
+
+    // A combined periodic packet lands as one observed amount. Its integer
+    // allocations conserve that amount even when the independent estimates do not.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double RawRaidAmount => ConfirmedRaidAmount ??
+        (IsPeriodic && PeriodicCombinedAmount > 0 ? Amount : RawMeterAmount);
 
     public double? CalculatedAmount { get; init; }
 
@@ -388,6 +436,9 @@ internal sealed record ParsedDamageEvent(
 
     public bool IsPeriodic { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PeriodicRollKnown { get; init; }
+
     public uint StatusId { get; init; }
 
     public uint StatusIconId { get; init; }
@@ -412,11 +463,21 @@ internal sealed record ParsedDamageEvent(
 
     public PeriodicAllocationBasis PeriodicAllocationBasis { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RecoveredFromTargetStatus { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<PeriodicStatusObservation>? UnassignedTargetEffects { get; init; }
+
     public int PeriodicCandidateCount { get; init; }
 
     public double PeriodicAllocationWeight { get; init; }
 
     public uint PeriodicCombinedAmount { get; init; }
+    public double? SnapshotPeriodicPotency { get; init; }
+    public byte? SnapshotDamageLowByte { get; init; }
+    public byte? HealingSnapshotCriticalByte { get; init; }
+    public double HealingSnapshotCriticalBonus { get; init; }
 }
 
 internal sealed record DamageActionSummary(
@@ -520,13 +581,15 @@ internal sealed record DamageSourceSummary(
     public double EffectiveMeterSingleTargetBuffDamageReceived =>
         MeterSingleTargetBuffDamageReceived ?? SingleTargetBuffDamageReceived;
 
-    public double NeutralDamage => Math.Max(0.0, ObservedMeterDamage - ExternalBuffDamageReceived);
+    public double? LandedDamage { get; init; }
+
+    public double NeutralDamage => Math.Max(0.0, (LandedDamage ?? ObservedMeterDamage) - ExternalBuffDamageReceived);
 
     public double EffectiveMeterNeutralDamage => Math.Max(
         0.0,
         EffectiveMeterDamage - EffectiveMeterExternalBuffDamageReceived);
 
-    public double AdjustedDamage => Math.Max(0.0, ObservedMeterDamage - SingleTargetBuffDamageReceived);
+    public double AdjustedDamage => Math.Max(0.0, (LandedDamage ?? ObservedMeterDamage) - SingleTargetBuffDamageReceived);
 
     public double EffectiveMeterAdjustedDamage => Math.Max(
         0.0,
@@ -580,7 +643,11 @@ internal sealed record PeriodicAllocationDiagnostic(
     double EffectiveDamage)
 {
     public IReadOnlyList<PeriodicEstimateDiagnostic> IndependentEstimates { get; init; } = [];
+    public int RecoveredFromTargetStatusCount { get; init; }
 }
+
+internal sealed record UnassignedPeriodicStatusDiagnostic(uint TargetId, uint SourceId, uint StatusId,
+    int TickCount, DateTime FirstSeenAtUtc, DateTime LastSeenAtUtc);
 
 internal sealed record PeriodicEstimateDiagnostic(
     string? UnavailableReason,
@@ -630,6 +697,7 @@ internal sealed record DamageEncounterDiagnostics(
     public RaidDamageDiagnostics RaidDamage { get; init; } = RaidDamageDiagnostics.Empty;
 
     public IReadOnlyList<DamageTargetDiagnostic> Targets { get; init; } = [];
+    public IReadOnlyList<UnassignedPeriodicStatusDiagnostic> UnassignedTargetEffects { get; init; } = [];
 
     public static DamageEncounterDiagnostics Empty { get; } = new(
         0,
@@ -657,6 +725,8 @@ internal sealed record DamageEncounterSnapshot(
     IReadOnlyList<DamageSourceSummary> Sources,
     IReadOnlyList<DamageTargetSummary> Targets)
 {
+    internal uint RaidTerritoryId { get; init; }
+
     public double? RawMeterDamage { get; init; }
 
     public double ObservedMeterDamage => RawMeterDamage ?? TotalDamage;

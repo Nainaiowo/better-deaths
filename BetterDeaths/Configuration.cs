@@ -1,4 +1,5 @@
 using Dalamud.Configuration;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 
@@ -251,6 +252,7 @@ public sealed partial class Configuration : IPluginConfiguration
 
     public bool DamageMeterBrowserCollapsed { get; set; }
 
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
     public List<DamageMeterColumn> DamageMeterColumns { get; set; } = DamageMeterColumnPolicy.CreateDefault();
 
     public ReplayOverlayDockSide ReplayMitigationOverlayDockSide { get; set; } = ReplayOverlayDockSide.Right;
@@ -291,6 +293,7 @@ public sealed partial class Configuration : IPluginConfiguration
     public bool DebugSaveToFileEnabled { get; set; } = true;
 
     public bool DebugDamageMeterTraceEnabled { get; set; }
+    public bool PeriodicEvidenceEnabled { get; set; }
 
     public DamageMeterDebugTraceCategory DebugDamageMeterTraceCategories { get; set; } =
         DamageMeterDebugTraceCategory.All;

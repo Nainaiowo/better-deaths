@@ -100,7 +100,7 @@ public sealed class PeriodicCalibrationHistoryTests
         for (var i = 0; i < 12; i++) module.Process(Packet(i + 101, i + 110, critical: i < 6));
         module.ObserveStatus(Application(123) with { CriticalRateLowByte = 6 });
         var inputs = Tick(module, 126).PeriodicEstimateInputs!;
-        Assert.Equal(0.261, inputs.CriticalRate, 6);
+        Assert.Equal((256 + 6) / 1000.0, inputs.CriticalRate, 6);
         Assert.Equal(112, inputs.CriticalSampleCount);
         Assert.Equal(112, inputs.DirectHitSampleCount);
         Assert.False(inputs.UsedKnownAttributes);

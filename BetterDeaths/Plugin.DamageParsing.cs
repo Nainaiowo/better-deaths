@@ -1,9 +1,11 @@
 namespace BetterDeaths;
 
 using BetterDeaths.DamageParsing;
+using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
+using Dalamud.Utility;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using Lumina.Excel.Sheets;
 using System;
@@ -13,6 +15,69 @@ using System.Threading.Tasks;
 
 public sealed partial class Plugin
 {
+    private void ObserveBattleLogDamageStatus(ILogMessage message)
+    {
+        // LogMessage rows 527 and 604 render Status[lnum2] on the target.
+        // Dalamud exposes that parameter at zero-based index 1 in every language.
+        if (message.LogMessageId is not (527 or 604)) return;
+        var watcher = damageParsingModule.Evidence;
+        if (message.ParameterCount <= 1 || !message.TryGetIntParameter(1, out var status))
+        {
+            watcher?.Record("BattleLogRejected", DateTime.UtcNow, new { message.LogMessageId, Reason = "MissingStatusParameter" });
+            return;
+        }
+        if (PeriodicDamageRefreshPolicy.BattleLogDot((uint)status).Action == 0)
+        {
+            watcher?.Record("BattleLogRejected", DateTime.UtcNow, new
+            {
+                message.LogMessageId,
+                StatusId = status,
+                Reason = "UnsupportedRecovery",
+                TargetIsPlayer = message.TargetEntity?.IsPlayer,
+            });
+            return;
+        }
+        if (message.TargetEntity is not { IsPlayer: false } target)
+        {
+            watcher?.Record("BattleLogRejected", DateTime.UtcNow, new { message.LogMessageId, StatusId = status, Reason = "MissingEnemyTarget" });
+            return;
+        }
+
+        var received = DateTime.UtcNow;
+        if (!ShouldAcceptDamageParserCapture(received))
+        {
+            watcher?.Record("BattleLogRejected", received, new { message.LogMessageId, StatusId = status, Reason = "CaptureInactive" });
+            return;
+        }
+
+        uint targetId = 0;
+        var name = target.Name.ToString();
+        foreach (var obj in ObjectTable)
+        {
+            if (obj is not IBattleNpc npc)
+                continue;
+            var matches = target.ObjStrId != 0
+                ? npc.ObjectKind.GetObjStrId(npc.NameId) == target.ObjStrId
+                : name.Length != 0 && string.Equals(name, npc.Name.TextValue, StringComparison.OrdinalIgnoreCase);
+            if (!matches)
+                continue;
+            if (targetId != 0 && npc.EntityId != targetId)
+            {
+                watcher?.Record("BattleLogRejected", received, new { message.LogMessageId, StatusId = status, Reason = "AmbiguousEnemy", TargetId = targetId, OtherTargetId = npc.EntityId });
+                return;
+            }
+            targetId = npc.EntityId;
+        }
+
+        if (targetId != 0)
+        {
+            damageParsingModule.ObserveBattleLogDot(targetId, (uint)status, received);
+            if (Configuration.DebugLogEnabled)
+                QueueDebugCaptureRecord("DamageMeterBattleLogDot", new { CapturedAtUtc = received, TargetId = targetId, StatusId = status });
+        }
+        else watcher?.Record("BattleLogRejected", received, new { message.LogMessageId, StatusId = status, Reason = "EnemyNotFound" });
+    }
+
     private bool? ObserveDamageMeterPlayers(DateTime observedAtUtc)
     {
         if (!ShouldAcceptDamageParserCapture(observedAtUtc) ||
@@ -146,6 +211,7 @@ public sealed partial class Plugin
                 targets)
             {
                 CapturedAtUtc = packet.SeenAtUtc,
+                HasDamageConfirmations = effectResultHookEnabled && basicEffectResultHook?.IsEnabled == true,
                 ActionCategoryId = actionCategoryId,
                 DirectPotency = potencyProfile.DirectPotency,
                 ComboPotency = potencyProfile.ComboPotency,
@@ -172,6 +238,7 @@ public sealed partial class Plugin
         }
         catch (Exception ex)
         {
+            damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "ActionParse", Reason = ex.GetType().Name, Count = 1, packet.Sequence, packet.ActionId });
             Log.Debug(ex, "Could not parse Better Deaths damage action {ActionId}.", packet.ActionId);
         }
     }
@@ -191,7 +258,6 @@ public sealed partial class Plugin
         var applications = new List<DamageStatusApplication>();
         var attributedSource = GetAttributedDamageSource(source, sourceOwner);
         var actionDamageProfile = GetActionDamageProfile(packet.ActionId);
-        var potencyProfile = GetActionPotencyProfile(packet.ActionId, attributedSource);
         string? snapshotKey = null;
         foreach (var target in packet.Targets)
         {
@@ -220,7 +286,6 @@ public sealed partial class Plugin
                     0.0f,
                     isRemoval) with
                 {
-                    PeriodicPotency = isRemoval ? null : potencyProfile.PeriodicPotency,
                     BaseDamageLowByte = isRemoval ? null : (byte)effect.Param0,
                     CriticalRateLowByte = isRemoval ? null : (byte)effect.Param1,
                     EffectParameterByte = isRemoval ? null : (byte)effect.Param2,
@@ -233,6 +298,7 @@ public sealed partial class Plugin
                     HasParameter = effect.Param0 != 0,
                     AppliedParameter = isRemoval ? null : (byte)effect.Param0,
                     ObservationKind = DamageStatusObservationKind.Announcement,
+                    CapturedAtUtc = packet.SeenAtUtc,
                     ApplicationSequence = packet.ActionSequence,
                     ActionCategoryId = actionCategoryId,
                     DamageType = actionDamageProfile.DamageType,
@@ -300,7 +366,10 @@ public sealed partial class Plugin
             new DamageHpSnapshot(
                 packet.CurrentHp,
                 CalculateShieldHpFromPercent(packet.MaxHp, packet.ShieldPercent),
-                packet.MaxHp)));
+                packet.MaxHp))
+        {
+            RelatedTargetIndex = packet.RelatedTargetIndex,
+        });
         foreach (var status in packet.Statuses.Where(status => status.EffectId != 0))
         {
             var rawSource = CaptureDamageActorIdentity(status.SourceActorId, string.Empty);
@@ -367,6 +436,15 @@ public sealed partial class Plugin
                 source)
             {
                 CapturedAtUtc = packet.SeenAtUtc,
+                TargetDeathCheck = packet.TerminalTick,
+                ObservedTargetStatuses = statusId == 0 && packet.TargetSnapshot is not null
+                    ? BuildDamageStatusSnapshots(packet.TargetSnapshot) : null,
+                TargetEffects = statusId == 0 && packet.TargetSnapshot is { } targetSnapshot
+                    ? targetSnapshot.Statuses.Where(s => PeriodicDamageRefreshPolicy.BattleLogDot(s.StatusId).Action != 0 &&
+                            s.RemainingTime > 0 && s.SourceId != 0)
+                        .Select(s => new PeriodicStatusObservation(s.StatusId, s.SourceId, s.StatusSlot, s.RemainingTime))
+                        .ToArray()
+                    : [],
                 TargetHp = packet.TargetSnapshot is null
                     ? null
                     : new DamageHpSnapshot(
@@ -395,6 +473,10 @@ public sealed partial class Plugin
         {
             return;
         }
+
+        // Nastrond Ready is self-only. Its removal can omit the caster ID.
+        if (packet.Category == ActorControlLoseEffectCategory && packet.Param1 == PeriodicDamageTracker.NastrondReady)
+            damageParsingModule.ObserveNastrondReadyRemoval(packet.EntityId, damageSeenAtUtc);
 
         TryObserveDamageActorControlStatus(
             packet,
@@ -454,6 +536,7 @@ public sealed partial class Plugin
         float durationSeconds,
         bool isRemoval)
     {
+        var potencyActionId = PeriodicDamageRefreshPolicy.PotencyActionId(actionId, statusId);
         return new DamageStatusApplication(
             target,
             source,
@@ -468,6 +551,8 @@ public sealed partial class Plugin
             IsReactiveDamageStatus(statusId),
             isRemoval)
         {
+            PeriodicPotency = !isRemoval && potencyActionId != 0
+                ? GetActionPotencyProfile(potencyActionId, source).PeriodicPotency : null,
             SourceBaseRates = CaptureDamageBaseRates(source),
         };
     }
@@ -879,6 +964,7 @@ public sealed partial class Plugin
 
     private void EndDamageEncounter(DateTime endedAtUtc, string reason, bool preserveActiveEffects = false)
     {
+        if (damageParsingModule.Evidence is not null) RecordTimingHealth(endedAtUtc, finalSample: true);
         var context = new DamageEncounterCompletionContext(
             endedAtUtc, reason, CurrentPullElapsedSeconds,
             currentPullTerritoryId == 0 ? currentTerritoryId : currentPullTerritoryId,

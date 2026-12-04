@@ -32,13 +32,29 @@ internal static class DamageBaseRatePolicy
             Math.Clamp(directHitThousandths / 1000.0, 0.0, 1.0));
     }
 
-    public static double ResolveCriticalLowByte(byte lowByte, double expectedRate)
+    public static double ResolveCriticalLowByte(byte lowByte, double expectedRate) =>
+        NearestRate(lowByte, expectedRate, 256);
+
+    public static double ResolveCompatibilityCriticalRate(byte lowByte, double expectedRate)
+    {
+        var thousandths = (int)lowByte;
+        // A personal DoT snapshot advances when the expected chance exceeds its
+        // current candidate by 12.5 percentage points. Adjacent candidates span 25.5.
+        while (thousandths + 255 <= 1000 && expectedRate - thousandths / 1000.0 > 0.125)
+        {
+            thousandths += 255;
+        }
+
+        return thousandths / 1000.0;
+    }
+
+    private static double NearestRate(byte lowByte, double expectedRate, int step)
     {
         var best = expectedRate;
         var bestDistance = double.MaxValue;
         for (var wrap = 0; wrap <= 3; wrap++)
         {
-            var candidate = lowByte / 1000.0 + wrap * 0.255;
+            var candidate = (lowByte + step * wrap) / 1000.0;
             if (candidate > 1.0)
             {
                 break;

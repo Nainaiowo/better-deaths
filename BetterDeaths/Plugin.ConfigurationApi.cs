@@ -712,7 +712,7 @@ public sealed partial class Plugin
             changed = true;
         }
 
-        var damageMeterColumns = DamageMeterColumnPolicy.Normalize(Configuration.DamageMeterColumns);
+        var damageMeterColumns = DamageMeterColumnPolicy.NormalizeSaved(Configuration.DamageMeterColumns, loadedConfigurationVersion);
         if (Configuration.DamageMeterColumns is null ||
             !Configuration.DamageMeterColumns.SequenceEqual(damageMeterColumns))
         {

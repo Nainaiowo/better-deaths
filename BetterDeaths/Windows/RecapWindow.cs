@@ -65,7 +65,7 @@ public sealed partial class RecapWindow : Window, IDisposable
     private readonly Dictionary<string, float> replayMitigationOverlayAnimatedXByDeathId = new(StringComparer.Ordinal);
     private readonly HashSet<string> replayCanvasPressedByDeathId = new(StringComparer.Ordinal);
     private readonly HashSet<string> replayCanvasDraggedByDeathId = new(StringComparer.Ordinal);
-    private readonly HashSet<string> replayScrubStartedOnDeathMarkerByDeathId = new(StringComparer.Ordinal);
+    private ReplaySeekDrag? replaySeekDrag;
     private string? selectedReplayPullKey;
     private DeathSelectionTarget? replayFocusDeathSelection;
     private readonly ReviewSelectionState recapReviewSelection = new();
@@ -152,7 +152,6 @@ public sealed partial class RecapWindow : Window, IDisposable
     private const float ReplayPositionMovementEpsilon = 0.05f;
     private const float ReplayStationaryMaxSampleGapSeconds = 2.0f;
     private const float ReplayCanvasMinSide = 180.0f;
-    private const float ReplayCanvasMaxSide = 820.0f;
     private const float ReplayMinZoom = 1.0f;
     private const float ReplayMaxZoom = 4.0f;
     private const float ReplayCanvasHorizontalGutter = 20.0f;
@@ -202,7 +201,6 @@ public sealed partial class RecapWindow : Window, IDisposable
     private const float ReplayWorldMarkerBorderThickness = 2.8f;
     private const float ReplayFacingChevronLength = 7.0f;
     private const float ReplayFacingChevronHalfWidth = 3.4f;
-    private const float ReplayTimelineBarHeight = 28.0f;
     private const float ReplayTimelineHorizontalInset = 12.0f;
     private const float ReplayDeathMarkerHoverRadius = 10.0f;
     private const float ReplayDeathMarkerOverlapRadius = 18.0f;
@@ -254,7 +252,6 @@ public sealed partial class RecapWindow : Window, IDisposable
     private const float ReplayPaneVerticalPadding = 8.0f;
     private const float ReplayPaneGap = WorkspacePaneGap;
     private const float ReplaySurfaceSectionGap = 6.0f;
-    private const float ReplayTransportInnerGap = 6.0f;
     private const float ReplayViewportPadding = 10.0f;
     private const float ReplayDisplaySettingsGap = 7.0f;
     private const float ReplayWorldMarkerOpacitySliderMinWidth = 120.0f;
@@ -1658,13 +1655,16 @@ public sealed partial class RecapWindow : Window, IDisposable
                     "##ReplayViewer",
                     new Vector2(0.0f, available.Y),
                     () => DrawReplayViewer(selectedEntry.Summary),
-                    GuideTarget.ReplayViewer);
+                    GuideTarget.ReplayViewer, scrollable: false);
                 return;
             }
 
             var browserHeight = configuration.ReplayPullBrowserCollapsed
                 ? StackedCollapsedPullBrowserHeight
                 : MathF.Min(230.0f, MathF.Max(150.0f, available.Y * 0.30f));
+            var viewerReserve = GetReplayTransportHeight() + ImGui.GetFrameHeightWithSpacing() +
+                2 * ReplayPaneVerticalPadding + ReplayPaneGap + 2 * ImGui.GetStyle().ItemSpacing.Y;
+            browserHeight = Math.Clamp(available.Y - viewerReserve, 1.0f, browserHeight);
             DrawReplayPane(
                 "##ReplayPullBrowserStacked",
                 new Vector2(0.0f, browserHeight),
@@ -1688,7 +1688,7 @@ public sealed partial class RecapWindow : Window, IDisposable
                 "##ReplayViewerStacked",
                 Vector2.Zero,
                 () => DrawReplayViewer(selectedEntry.Summary),
-                GuideTarget.ReplayViewer);
+                GuideTarget.ReplayViewer, scrollable: false);
         });
     }
 
@@ -1819,9 +1819,10 @@ public sealed partial class RecapWindow : Window, IDisposable
     {
         var tutorial = TutorialSampleData.IsTutorialSummary(summary);
         var detail = tutorial ? TutorialSampleData.GetPullIfReady() : plugin.GetRecordedPullDetails(summary);
+        var title = tutorial ? "Tutorial replay" : $"Pull {summary.PullNumber} Replay";
         if (detail is null)
         {
-            DrawReplaySurfaceHeader(tutorial ? "Tutorial replay" : $"Pull {summary.PullNumber} Replay", BuildReplayHeaderMeta(summary));
+            DrawReplaySurfaceHeader(title, BuildReplayHeaderMeta(summary));
             ImGui.TextDisabled(plugin.RecordedPullHistoryLoading || plugin.IsRecordedPullDetailsLoading(summary)
                 ? "Loading replay..."
                 : "Replay details could not be loaded.");
@@ -1829,18 +1830,16 @@ public sealed partial class RecapWindow : Window, IDisposable
             return;
         }
 
-        DrawReplaySurfaceHeader(tutorial ? "Tutorial replay" : $"Pull {summary.PullNumber} Replay", BuildReplayHeaderMeta(summary));
-
         var focusDeath = GetReplayFocusDeath(detail, summary) ?? GetDeathsInTimelineOrder(detail.Deaths).FirstOrDefault();
         if (!HasFullPullReplayData(detail))
         {
+            DrawReplaySurfaceHeader(title, BuildReplayHeaderMeta(summary));
             DrawMutedWrappedText("This pull was captured before full-pull replay data was saved.");
             DrawReviewPaneBottomPadding();
             return;
         }
 
-        DrawFullPullReplayContext(detail, summary, focusDeath);
-        DrawReviewPaneBottomPadding();
+        DrawFullPullReplayContext(detail, summary, focusDeath, title);
     }
 
     private static string BuildReplayHeaderMeta(RecordedPullSummary summary)
@@ -1882,7 +1881,7 @@ public sealed partial class RecapWindow : Window, IDisposable
         ImGui.Dummy(new Vector2(1.0f, ReplaySurfaceSectionGap * 0.5f));
     }
 
-    private void DrawFullPullReplayContext(PullDeathSnapshot pull, RecordedPullSummary summary, PartyDeathRecord? focusDeath)
+    private void DrawFullPullReplayContext(PullDeathSnapshot pull, RecordedPullSummary summary, PartyDeathRecord? focusDeath, string title)
     {
         var idSuffix = BuildReplayViewerId(summary);
         var positions = pull.ReplayPositions;
@@ -1928,16 +1927,26 @@ public sealed partial class RecapWindow : Window, IDisposable
         }
 
         scrubSeconds = Math.Clamp(scrubSeconds, minOffset, maxOffset);
-        DrawReplayTransport(
-            pull,
-            summary,
-            idSuffix,
-            minOffset,
-            maxOffset,
-            ref scrubSeconds,
-            focusDeath);
-        ImGui.Dummy(new Vector2(1.0f, ReplaySurfaceSectionGap));
+        var sceneStart = ImGui.GetCursorPos();
+        var spacing = ImGui.GetStyle().ItemSpacing.Y;
+        var sceneHeight = MathF.Max(1.0f, ImGui.GetContentRegionAvail().Y - GetReplayTransportHeight() - spacing);
+        // Submit transport input first so the arena and status panels draw the chosen instant this frame.
+        ImGui.SetCursorPosY(sceneStart.Y + sceneHeight + spacing);
+        var transportTop = ImGui.GetCursorScreenPos().Y;
+        DrawReplayTransport(pull, summary, idSuffix, minOffset, maxOffset, ref scrubSeconds, focusDeath);
+        var wheelOverTransport = ImGui.IsWindowHovered() && ImGui.GetIO().MousePos.Y >= transportTop
+            ? ImGui.GetIO().MouseWheel : 0.0f;
+        ImGui.SetCursorPos(sceneStart);
+        if (!ImGui.BeginChild($"##ReplayScene{idSuffix}", new Vector2(0, sceneHeight), false, OptionalScrollbarFlags))
+        {
+            ImGui.EndChild();
+            return;
+        }
 
+        if (wheelOverTransport != 0.0f)
+            ImGui.SetScrollY(Math.Clamp(ImGui.GetScrollY() - wheelOverTransport * 5 * ImGui.GetTextLineHeight(),
+                0.0f, ImGui.GetScrollMaxY()));
+        DrawReplaySurfaceHeader(title, BuildReplayHeaderMeta(summary));
         var selectedAtUtc = referenceAtUtc.AddSeconds(scrubSeconds);
         var replayFrame = GetReplayFrameDisplayCache(
             idSuffix,
@@ -1972,6 +1981,8 @@ public sealed partial class RecapWindow : Window, IDisposable
             showTrails);
 
         DrawDeathReplayDisplaySettings(idSuffix);
+        DrawReviewPaneBottomPadding();
+        ImGui.EndChild();
     }
 
     private void DrawReplayTransport(
@@ -1985,16 +1996,14 @@ public sealed partial class RecapWindow : Window, IDisposable
     {
         UpdateReplayPlayback(idSuffix, minOffset, maxOffset, ref scrubSeconds);
 
-        DrawDeathReplayControls(
-            idSuffix,
-            minOffset,
-            maxOffset,
-            ref scrubSeconds,
-            focusDeath?.PullElapsedSeconds,
-            "Death");
-        ImGui.Dummy(new Vector2(1.0f, ReplayTransportInnerGap));
         DrawFullReplayTimelineScrubber(pull, summary, minOffset, maxOffset, ref scrubSeconds, focusDeath, idSuffix);
+        DrawDeathReplayControls(idSuffix, minOffset, maxOffset, ref scrubSeconds, focusDeath?.PullElapsedSeconds);
     }
+
+    private static float ReplaySeekHeight => MathF.Max(32.0f, ImGui.GetFrameHeight() + 10.0f);
+
+    private static float GetReplayTransportHeight() =>
+        ReplaySeekHeight + ImGui.GetStyle().ItemSpacing.Y + ImGui.GetFrameHeight();
 
     private static string BuildReplayViewerId(RecordedPullSummary summary)
     {
@@ -2113,132 +2122,108 @@ public sealed partial class RecapWindow : Window, IDisposable
         return updated;
     }
 
+    private readonly record struct ReplaySeekDrag(string ViewerId, Vector2 Press, float AnchorX,
+        float AnchorSeconds, bool Fine, PartyDeathRecord? PendingDeath);
+
     private void DrawFullReplayTimelineScrubber(
-        PullDeathSnapshot pull,
-        RecordedPullSummary summary,
-        float minOffset,
-        float maxOffset,
-        ref float scrubSeconds,
-        PartyDeathRecord? focusDeath,
-        string idSuffix)
+        PullDeathSnapshot pull, RecordedPullSummary summary, float minOffset, float maxOffset,
+        ref float scrubSeconds, PartyDeathRecord? focusDeath, string idSuffix)
     {
-        var contentWidth = MathF.Max(180.0f, ImGui.GetContentRegionAvail().X);
-        var horizontalInset = MathF.Min(
-            ReplayTimelineHorizontalInset,
-            MathF.Max(0.0f, contentWidth - 180.0f) * 0.5f);
-        var availableWidth = MathF.Max(180.0f, contentWidth - (horizontalInset * 2.0f));
-        const float markerRadius = 6.0f;
-        const float focusedMarkerRadius = 7.0f;
-        var rowStart = ImGui.GetCursorScreenPos();
-        if (horizontalInset > 0.0f)
-        {
-            ImGui.SetCursorScreenPos(new Vector2(rowStart.X + horizontalInset, rowStart.Y));
-        }
-
         var start = ImGui.GetCursorScreenPos();
-        ImGui.InvisibleButton($"##FullReplayScrubTimeline{idSuffix}", new Vector2(availableWidth, ReplayTimelineBarHeight));
+        var size = new Vector2(MathF.Max(1.0f, ImGui.GetContentRegionAvail().X), ReplaySeekHeight);
+        ImGui.InvisibleButton($"##FullReplayScrubTimeline{idSuffix}", size);
         var hovered = ImGui.IsItemHovered();
-        var clicked = ImGui.IsItemClicked(ImGuiMouseButton.Left);
         var active = ImGui.IsItemActive();
-        var activated = ImGui.IsItemActivated();
-        var drawList = ImGui.GetWindowDrawList();
-        var end = start + new Vector2(availableWidth, ReplayTimelineBarHeight);
-        var centerY = start.Y + (ReplayTimelineBarHeight * 0.5f);
+        var end = start + size;
+        var inset = MathF.Min(ReplayTimelineHorizontalInset, size.X * 0.25f);
+        var left = start.X + inset;
+        var width = MathF.Max(1.0f, size.X - 2 * inset);
         var range = MathF.Max(0.001f, maxOffset - minOffset);
-        var mouse = ImGui.GetIO().MousePos;
-        var markerGroups = BuildReplayDeathMarkerGroups(pull.Deaths, start.X, availableWidth, minOffset, maxOffset, range);
-        var hoveredMarkerGroup = hovered
-            ? FindHoveredReplayDeathMarkerGroup(markerGroups, mouse.X, scrubSeconds)
-            : null;
-        var pressStartedOnMarker = hoveredMarkerGroup is not null;
+        var markerY = start.Y + size.Y * 0.31f;
+        var railY = start.Y + size.Y * 0.78f;
+        var io = ImGui.GetIO();
+        var mouse = io.MousePos;
+        var pointerSeconds = Math.Clamp(minOffset + (mouse.X - left) / width * range, minOffset, maxOffset);
+        var groups = BuildReplayDeathMarkerGroups(pull.Deaths, left, width, minOffset, maxOffset, range);
+        var marker = hovered && mouse.Y < (markerY + railY) * 0.5f
+            ? FindHoveredReplayDeathMarkerGroup(groups, mouse.X, scrubSeconds) : null;
 
-        if (activated)
+        if (ImGui.IsItemActivated())
         {
             replayPlayingByDeathId[idSuffix] = false;
-            if (pressStartedOnMarker)
+            var death = marker?.Deaths.OrderBy(d => d.PullElapsedSeconds)
+                .ThenBy(d => FormatPlayerName(d, pull.Deaths), StringComparer.OrdinalIgnoreCase).First();
+            replaySeekDrag = new ReplaySeekDrag(idSuffix, mouse, io.KeyShift ? mouse.X : Math.Clamp(mouse.X, left, left + width),
+                io.KeyShift ? scrubSeconds : pointerSeconds, io.KeyShift, death);
+        }
+
+        if (replaySeekDrag is { } drag && drag.ViewerId == idSuffix)
+        {
+            var released = ImGui.IsItemDeactivated() && ImGui.IsMouseReleased(ImGuiMouseButton.Left);
+            if (active || released)
             {
-                replayScrubStartedOnDeathMarkerByDeathId.Add(idSuffix);
+                if (drag.PendingDeath is not null && Vector2.DistanceSquared(drag.Press, mouse) >=
+                    io.MouseDragThreshold * io.MouseDragThreshold)
+                    drag = drag with { PendingDeath = null };
+
+                if (drag.Fine != io.KeyShift)
+                    drag = drag with { AnchorX = mouse.X, AnchorSeconds = scrubSeconds, Fine = io.KeyShift };
+
+                if (drag.PendingDeath is null)
+                {
+                    var delta = (mouse.X - drag.AnchorX) / width * range * (drag.Fine ? 0.1f : 1.0f);
+                    SeekReplay(idSuffix, ref scrubSeconds, Math.Clamp(drag.AnchorSeconds + delta, minOffset, maxOffset));
+                }
+                else if (released && marker?.Deaths.Contains(drag.PendingDeath) == true)
+                {
+                    var death = drag.PendingDeath;
+                    replayFocusDeathSelection = BuildRecordedDeathSelectionTarget(
+                        death.SeenAtUtc.Ticks, Plugin.GetMemberKeyHash(death.MemberKey), summary);
+                    SeekReplay(idSuffix, ref scrubSeconds, Math.Clamp(death.PullElapsedSeconds - DeathReplayLeadUpSeconds, minOffset, maxOffset));
+                }
             }
-            else
-            {
-                replayScrubStartedOnDeathMarkerByDeathId.Remove(idSuffix);
-            }
+            replaySeekDrag = active ? drag : null;
         }
 
-        var markerPressActive = replayScrubStartedOnDeathMarkerByDeathId.Contains(idSuffix);
-        if (!active)
-        {
-            replayScrubStartedOnDeathMarkerByDeathId.Remove(idSuffix);
-            markerPressActive = false;
-        }
-
-        if (clicked && hoveredMarkerGroup is not null)
-        {
-            var clickedDeath = hoveredMarkerGroup.Deaths
-                .OrderBy(death => death.PullElapsedSeconds)
-                .ThenBy(death => FormatPlayerName(death, pull.Deaths), StringComparer.OrdinalIgnoreCase)
-                .First();
-            replayFocusDeathSelection = BuildRecordedDeathSelectionTarget(
-                clickedDeath.SeenAtUtc.Ticks,
-                Plugin.GetMemberKeyHash(clickedDeath.MemberKey),
-                summary);
-            scrubSeconds = Math.Clamp(
-                clickedDeath.PullElapsedSeconds - DeathReplayLeadUpSeconds,
-                minOffset,
-                maxOffset);
-            replayScrubSecondsByDeathId[idSuffix] = scrubSeconds;
-            replayPlayingByDeathId[idSuffix] = false;
-        }
-        else if (active && !markerPressActive)
-        {
-            var newScrubSeconds = Math.Clamp(
-                minOffset + (((mouse.X - start.X) / availableWidth) * range),
-                minOffset,
-                maxOffset);
-            if (MathF.Abs(newScrubSeconds - scrubSeconds) > 0.001f)
-            {
-                scrubSeconds = newScrubSeconds;
-                replayScrubSecondsByDeathId[idSuffix] = scrubSeconds;
-            }
-
-            replayPlayingByDeathId[idSuffix] = false;
-        }
-
-        if (hovered)
-        {
+        if (hovered || active)
             ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-        }
 
-        drawList.AddRectFilled(start, end, ImGui.GetColorU32(ModernPanelAltColor with { W = 0.42f }), 4.0f);
-        drawList.AddRect(start, end, ImGui.GetColorU32(ModernPanelBorderColor with { W = 0.70f }), 4.0f);
-
+        var draw = ImGui.GetWindowDrawList();
+        draw.AddRectFilled(start, end, ImGui.GetColorU32(ModernPanelAltColor with { W = 0.52f }), 4.0f);
+        var trackStart = new Vector2(left, railY - 2.0f);
+        draw.AddRectFilled(trackStart, new Vector2(left + width, railY + 2.0f), ImGui.GetColorU32(ModernPanelBorderColor), 2.0f);
+        float ToX(float seconds) => left + (Math.Clamp(seconds, minOffset, maxOffset) - minOffset) / range * width;
+        var thumb = new Vector2(ToX(scrubSeconds), railY);
+        draw.AddRectFilled(trackStart, thumb + new Vector2(0, 2.0f), ImGui.GetColorU32(ModernAccentColor), 2.0f);
         if (focusDeath is not null)
         {
-            var highlightStart = Math.Clamp(focusDeath.PullElapsedSeconds - DeathReplayLeadUpSeconds, minOffset, maxOffset);
-            var highlightEnd = Math.Clamp(focusDeath.PullElapsedSeconds + DeathReplayMaxPostDeathSeconds, minOffset, maxOffset);
-            var highlightX1 = start.X + ((highlightStart - minOffset) / range * availableWidth);
-            var highlightX2 = start.X + ((highlightEnd - minOffset) / range * availableWidth);
-            drawList.AddRectFilled(
-                new Vector2(highlightX1, start.Y + 4.0f),
-                new Vector2(MathF.Max(highlightX1 + 2.0f, highlightX2), end.Y - 4.0f),
-                ImGui.GetColorU32(LeadUpGoldColor with { W = 0.20f }),
-                3.0f);
+            draw.AddLine(new Vector2(ToX(focusDeath.PullElapsedSeconds - DeathReplayLeadUpSeconds), railY - 5.0f),
+                new Vector2(ToX(focusDeath.PullElapsedSeconds + DeathReplayMaxPostDeathSeconds), railY - 5.0f),
+                ImGui.GetColorU32(LeadUpGoldColor), 2.0f);
         }
+        DrawReplayDeathMarkers(groups, focusDeath, start, end, markerY, railY, draw);
+        draw.AddCircleFilled(thumb, active || hovered ? 5.0f : 4.0f, ImGui.GetColorU32(ModernAccentColor), 16);
 
-        var scrubX = start.X + ((Math.Clamp(scrubSeconds, minOffset, maxOffset) - minOffset) / range * availableWidth);
-        drawList.AddLine(
-            new Vector2(scrubX, start.Y + 2.0f),
-            new Vector2(scrubX, end.Y - 2.0f),
-            ImGui.GetColorU32(ModernAccentColor),
-            2.0f);
+        if (marker is not null && (!active || replaySeekDrag?.PendingDeath is not null))
+        {
+            SetThemedTooltip(string.Join("\n", marker.Deaths.OrderBy(d => d.PullElapsedSeconds)
+                .ThenBy(d => FormatPlayerName(d, pull.Deaths), StringComparer.OrdinalIgnoreCase)
+                .Select(d => $"{FormatCombatTimer(d.PullElapsedSeconds)}  {FormatPlayerName(d, pull.Deaths)}")));
+        }
+        else if (hovered || active)
+        {
+            var tenths = (int)MathF.Floor((active ? scrubSeconds : pointerSeconds) * 10.0f);
+            SetThemedTooltip($"{tenths / 600:00}:{tenths / 10 % 60:00}.{tenths % 10}\nShift + drag for fine seeking.");
+        }
+    }
 
-        var timeText = FormatCombatTimer(scrubSeconds);
-        var timeTextSize = ImGui.CalcTextSize(timeText);
-        drawList.AddText(
-            new Vector2(start.X + ((availableWidth - timeTextSize.X) * 0.5f), centerY - (timeTextSize.Y * 0.5f)),
-            ImGui.GetColorU32(ModernTextColor),
-            timeText);
-
+    private static void DrawReplayDeathMarkers(IReadOnlyList<ReplayDeathMarkerDisplayGroup> markerGroups,
+        PartyDeathRecord? focusDeath, Vector2 start, Vector2 end, float centerY, float railY, ImDrawListPtr drawList)
+    {
+        if (markerGroups.Count == 0)
+            return;
+        const float markerRadius = 6.0f;
+        const float focusedMarkerRadius = 7.0f;
         var skullIcon = FontAwesomeIcon.Skull.ToIconString();
         ImFontPtr skullFont;
         float skullFontSize;
@@ -2257,8 +2242,8 @@ public sealed partial class RecapWindow : Window, IDisposable
             var radius = isFocused ? focusedMarkerRadius : markerRadius;
             var markerCenter = new Vector2(group.X, centerY);
             drawList.AddLine(
-                new Vector2(group.X, start.Y + 4.0f),
-                new Vector2(group.X, end.Y - 4.0f),
+                new Vector2(group.X, centerY),
+                new Vector2(group.X, railY - 4.0f),
                 ImGui.GetColorU32(markerColor with { W = isFocused ? 0.92f : 0.62f }),
                 isFocused ? 2.0f : 1.2f);
             drawList.AddCircleFilled(markerCenter, radius + 2.0f, ImGui.GetColorU32(ModernPanelColor with { W = 0.92f }), 16);
@@ -2276,14 +2261,6 @@ public sealed partial class RecapWindow : Window, IDisposable
                 var countText = $"x{group.Deaths.Count}";
                 DrawReplayDeathMarkerCountLabel(drawList, countText, markerCenter, radius, start, end, markerColor);
             }
-        }
-
-        if (hoveredMarkerGroup is not null)
-        {
-            SetThemedTooltip(string.Join("\n", hoveredMarkerGroup.Deaths
-                .OrderBy(death => death.PullElapsedSeconds)
-                .ThenBy(death => FormatPlayerName(death, pull.Deaths), StringComparer.OrdinalIgnoreCase)
-                .Select(death => FormatPlayerName(death, pull.Deaths))));
         }
     }
 
@@ -2882,7 +2859,7 @@ public sealed partial class RecapWindow : Window, IDisposable
         ImGui.PopStyleColor(4);
     }
 
-    private void DrawReplayPane(string id, Vector2 size, Action draw, GuideTarget? guideTarget = null)
+    private void DrawReplayPane(string id, Vector2 size, Action draw, GuideTarget? guideTarget = null, bool scrollable = true)
     {
         ImGui.PushStyleColor(ImGuiCol.ChildBg, WithBackgroundOpacity(ModernPanelColor, currentMainWindowBackgroundOpacity));
         ImGui.PushStyleColor(ImGuiCol.Border, ModernPanelBorderColor);
@@ -2890,7 +2867,8 @@ public sealed partial class RecapWindow : Window, IDisposable
         ImGui.PushStyleColor(ImGuiCol.TableRowBgAlt, GetTableRowAltColor());
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, ModernPanelRounding);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(ReplayPaneHorizontalPadding, ReplayPaneVerticalPadding));
-        if (ImGui.BeginChild(id, size, true, OptionalScrollbarFlags))
+        var flags = scrollable ? OptionalScrollbarFlags : ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse;
+        if (ImGui.BeginChild(id, size, true, flags))
         {
             draw();
         }
@@ -8427,6 +8405,21 @@ public sealed partial class RecapWindow : Window, IDisposable
         }
 
         DrawSettingsTooltip("Shows party HP and shields in a separate panel outside the replay arena.");
+        if (CanFitInlineReplayControl(GetReplayCheckboxWidth("Trails", style), style))
+            ImGui.SameLine();
+        var trails = GetReplayShowTrails();
+        if (DrawThemedCheckbox($"Trails##DeathReplayTrails{idSuffix}", ref trails))
+            plugin.SetShowReplayTrails(trails);
+        DrawSettingsTooltip("Shows recent movement trails behind actors.");
+
+        if (CanFitInlineReplayControl(GetThemedActionButtonWidth("Fit to width"), style))
+            ImGui.SameLine();
+        if (DrawThemedActionButton("Fit to width", $"ReplayFitCanvas{idSuffix}"))
+        {
+            configuration.ReplayCanvasSide = 0.0f;
+            plugin.SaveConfiguration();
+        }
+        DrawSettingsTooltip("Sizes the arena to the viewer as you resize the window.");
         if (CanFitInlineReplayControl(GetReplayWorldMarkerOpacityControlMinWidth(style), style))
         {
             ImGui.SameLine();
@@ -9255,94 +9248,85 @@ public sealed partial class RecapWindow : Window, IDisposable
         maxOffset = MathF.Max(maxOffset, offset);
     }
 
-    private void DrawDeathReplayControls(
-        string idSuffix,
-        float minOffset,
-        float maxOffset,
-        ref float scrubSeconds,
-        float? focusOffset = 0.0f,
-        string focusLabel = "Death")
+    private void DrawDeathReplayControls(string idSuffix, float minOffset, float maxOffset,
+        ref float scrubSeconds, float? focusOffset)
     {
         var style = ImGui.GetStyle();
-        var isPlaying = replayPlayingByDeathId.TryGetValue(idSuffix, out var playing) && playing;
-        var playLabel = isPlaying ? "Pause" : "Play";
-        var playWidth = GetReplayControlButtonWidth(playLabel, 44.0f);
-        if (DrawThemedActionButton(playLabel, $"ReplayPlayPause{idSuffix}", playWidth))
+        var gap = style.ItemSpacing.X;
+        var rowX = ImGui.GetCursorPosX();
+        var width = ImGui.GetContentRegionAvail().X;
+        var playWidth = GetThemedIconButtonWidth(FontAwesomeIcon.Pause, "Pause");
+        var resetWidth = GetThemedActionButtonWidth("Reset");
+        var deathWidth = GetThemedActionButtonWidth("Death");
+        var speedWidth = ImGui.CalcTextSize("0.5x").X + ImGui.GetFrameHeight() + 2 * style.FramePadding.X;
+        var duration = FormatCombatTimer(maxOffset);
+        var fullClockWidth = ImGui.CalcTextSize($"{duration} / {duration}").X;
+        var showJumpButtons = width >= playWidth + resetWidth + deathWidth + speedWidth + fullClockWidth + 4 * gap;
+        var playing = replayPlayingByDeathId.GetValueOrDefault(idSuffix);
+        if (DrawThemedActionButton(playing ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play,
+            playing ? "Pause" : "Play", $"ReplayPlayPause{idSuffix}", playWidth))
         {
-            if (isPlaying)
-            {
-                replayPlayingByDeathId[idSuffix] = false;
-            }
-            else
-            {
-                if (scrubSeconds >= maxOffset - 0.001f)
-                {
-                    scrubSeconds = minOffset;
-                    replayScrubSecondsByDeathId[idSuffix] = scrubSeconds;
-                }
-
-                replayPlayingByDeathId[idSuffix] = true;
-                replayLastFrameAtUtcByDeathId[idSuffix] = DateTime.UtcNow;
-            }
+            if (!playing && scrubSeconds >= maxOffset - 0.001f)
+                SeekReplay(idSuffix, ref scrubSeconds, minOffset);
+            replayPlayingByDeathId[idSuffix] = !playing;
+            replayLastFrameAtUtcByDeathId[idSuffix] = DateTime.UtcNow;
         }
 
-        DrawReplayControlSameLineIfFits(GetReplayControlButtonWidth("Reset", 52.0f), 4.0f);
-        if (DrawThemedActionButton("Reset", $"ReplayReset{idSuffix}", GetReplayControlButtonWidth("Reset", 52.0f)))
+        if (showJumpButtons)
         {
-            scrubSeconds = minOffset;
-            replayScrubSecondsByDeathId[idSuffix] = scrubSeconds;
-            replayPlayingByDeathId[idSuffix] = false;
-        }
-
-        DrawReplayControlSameLineIfFits(GetReplayControlButtonWidth(focusLabel, 52.0f), 4.0f);
-        if (focusOffset is null)
-        {
-            ImGui.BeginDisabled();
-        }
-
-        if (DrawThemedActionButton(focusLabel, $"ReplayDeath{idSuffix}", GetReplayControlButtonWidth(focusLabel, 52.0f)) && focusOffset is { } targetOffset)
-        {
-            scrubSeconds = Math.Clamp(targetOffset, minOffset, maxOffset);
-            replayScrubSecondsByDeathId[idSuffix] = scrubSeconds;
-            replayPlayingByDeathId[idSuffix] = false;
-        }
-
-        if (focusOffset is null)
-        {
+            ImGui.SameLine();
+            if (DrawThemedActionButton("Reset", $"ReplayReset{idSuffix}", resetWidth))
+                SeekReplay(idSuffix, ref scrubSeconds, minOffset);
+            ImGui.SameLine();
+            ImGui.BeginDisabled(focusOffset is null);
+            if (DrawThemedActionButton("Death", $"ReplayDeath{idSuffix}", deathWidth) && focusOffset is { } death)
+                SeekReplay(idSuffix, ref scrubSeconds, Math.Clamp(death, minOffset, maxOffset));
             ImGui.EndDisabled();
         }
 
-        DrawReplayControlSameLineIfFits(46.0f, style.ItemSpacing.X * 2.0f);
-        DrawReplaySpeedButton(idSuffix, "0.5x", 0.5f);
-        DrawReplayControlSameLineIfFits(46.0f, 4.0f);
-        DrawReplaySpeedButton(idSuffix, "1x", 1.0f);
-        DrawReplayControlSameLineIfFits(46.0f, 4.0f);
-        DrawReplaySpeedButton(idSuffix, "2x", 2.0f);
-
-        DrawReplayControlSameLineIfFits(70.0f, style.ItemSpacing.X * 2.0f);
-        var showTrails = GetReplayShowTrails();
-        if (DrawSegmentedButton("Trails", $"ReplayTrails{idSuffix}", showTrails, 70.0f))
+        var clockSpace = width - playWidth - speedWidth - 2 * gap;
+        if (clockSpace >= ImGui.CalcTextSize(duration).X)
         {
-            plugin.SetShowReplayTrails(!showTrails);
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            var clock = FormatCombatTimer(scrubSeconds);
+            ImGui.TextUnformatted(clockSpace >= fullClockWidth ? $"{clock} / {duration}" : clock);
         }
 
-        if (ImGui.IsItemHovered())
+        ImGui.SameLine(rowX + MathF.Max(playWidth + gap, width - speedWidth));
+        ImGui.SetNextItemWidth(speedWidth);
+        var speed = GetReplaySpeed(idSuffix);
+        var open = ImGui.BeginCombo($"##ReplayPlaybackOptions{idSuffix}", $"{speed:0.#}x");
+        if (!open && ImGui.IsItemHovered())
+            SetThemedTooltip(showJumpButtons ? "Playback speed" : "Playback speed and replay controls");
+        if (open)
         {
-            SetThemedTooltip("Shows recent movement trails behind actors.");
+            foreach (var option in ReplayPlaybackSpeeds)
+            {
+                if (ImGui.Selectable($"{option:0.#}x", option == speed))
+                    replaySpeedByDeathId[idSuffix] = option;
+            }
+            if (!showJumpButtons)
+            {
+                ImGui.Separator();
+                if (ImGui.Selectable("Reset"))
+                    SeekReplay(idSuffix, ref scrubSeconds, minOffset);
+                ImGui.BeginDisabled(focusOffset is null);
+                if (ImGui.Selectable("Go to death") && focusOffset is { } death)
+                    SeekReplay(idSuffix, ref scrubSeconds, Math.Clamp(death, minOffset, maxOffset));
+                ImGui.EndDisabled();
+            }
+            ImGui.EndCombo();
         }
     }
 
-    private static float GetReplayControlButtonWidth(string label, float minimumWidth)
-    {
-        return MathF.Max(minimumWidth, GetThemedActionButtonWidth(label));
-    }
+    private static readonly float[] ReplayPlaybackSpeeds = [0.5f, 1.0f, 2.0f];
 
-    private static void DrawReplayControlSameLineIfFits(float nextWidth, float spacing)
+    private void SeekReplay(string idSuffix, ref float scrubSeconds, float target)
     {
-        if (ImGui.GetContentRegionAvail().X >= nextWidth + spacing)
-        {
-            ImGui.SameLine(0.0f, spacing);
-        }
+        scrubSeconds = target;
+        replayScrubSecondsByDeathId[idSuffix] = target;
+        replayPlayingByDeathId[idSuffix] = false;
     }
 
     private void UpdateReplayPlayback(string idSuffix, float minOffset, float maxOffset, ref float scrubSeconds)
@@ -9369,15 +9353,6 @@ public sealed partial class RecapWindow : Window, IDisposable
         if (scrubSeconds >= maxOffset - 0.001f)
         {
             replayPlayingByDeathId[idSuffix] = false;
-        }
-    }
-
-    private void DrawReplaySpeedButton(string idSuffix, string label, float speed)
-    {
-        var selected = MathF.Abs(GetReplaySpeed(idSuffix) - speed) < 0.001f;
-        if (DrawSegmentedButton(label, $"ReplaySpeed{label}{idSuffix}", selected, 46.0f))
-        {
-            replaySpeedByDeathId[idSuffix] = speed;
         }
     }
 
@@ -10568,10 +10543,9 @@ public sealed partial class RecapWindow : Window, IDisposable
     private float GetReplayCanvasSide(float availableWidth)
     {
         var maxSide = GetReplayCanvasMaxSide(availableWidth);
-        var defaultSide = maxSide;
         var configuredSide = IsUsableReplayCanvasSide(configuration.ReplayCanvasSide)
             ? configuration.ReplayCanvasSide
-            : defaultSide;
+            : maxSide;
         return Math.Clamp(configuredSide, ReplayCanvasMinSide, maxSide);
     }
 
@@ -10580,9 +10554,7 @@ public sealed partial class RecapWindow : Window, IDisposable
         var horizontalGutter = MathF.Min(
             ReplayCanvasHorizontalGutter,
             MathF.Max(0.0f, availableWidth - ReplayCanvasMinSide) * 0.5f);
-        return MathF.Max(
-            ReplayCanvasMinSide,
-            MathF.Min(availableWidth - (horizontalGutter * 2.0f), ReplayCanvasMaxSide));
+        return MathF.Max(ReplayCanvasMinSide, availableWidth - horizontalGutter * 2.0f);
     }
 
     private static bool IsUsableReplayCanvasSide(float side)

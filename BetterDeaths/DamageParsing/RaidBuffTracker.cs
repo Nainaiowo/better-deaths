@@ -4,10 +4,15 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-internal sealed class RaidBuffTracker(bool confirmedOnly = false)
+internal sealed class RaidBuffTracker(bool confirmedOnly = false, double historyRetentionSeconds = 5)
 {
-    private const double HistoryRetentionSeconds = 5.0;
     private const double PendingApplicationRetentionSeconds = 35.0;
+    // An unsequenced partner aura and the dancer's cast can arrive in either order.
+    // Compare their projected starts within one second of packet/countdown jitter.
+    private const double BuffStartToleranceSeconds = 1.0;
+    private const uint StandardFinishSelf = 0x71D;
+    private const uint StandardFinishPartner = 0x839;
+    private const uint TechnicalFinish = 0x71E;
     private readonly Dictionary<StatusKey, TrackedStatus> statuses = [];
     private readonly List<TrackedStatus> history = [];
     private readonly Dictionary<StatusKey, PendingApplication> pendingApplications = [];
@@ -154,8 +159,10 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
         var exact = Find(new StatusKey(application.Target.EntityId, application.StatusId, application.Source.EntityId));
         if (exact is not null)
             return exact;
-        var origin = application.StatusId == 0x839
-            ? new StatusKey(application.Source.EntityId, 0x71D, application.Source.EntityId)
+        if (application.StatusId == StandardFinishPartner && application.ApplicationSequence is null or 0)
+            return null; // Resolve from the partner's countdown when the status is read.
+        var origin = application.StatusId == StandardFinishPartner
+            ? new StatusKey(application.Source.EntityId, StandardFinishSelf, application.Source.EntityId)
             : new StatusKey(application.Target.OwnerEntityId, application.StatusId, application.Source.EntityId);
         return origin.TargetEntityId == 0 ? null : Find(origin);
 
@@ -320,11 +327,40 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
         var targetStatuses = damageEvent.HasTargetStatusSnapshot
             ? Enrich(damageEvent.TargetStatuses, packetTarget.EntityId, damageEvent.SeenAtUtc)
             : GetActive(packetTarget.EntityId, damageEvent.SeenAtUtc);
+        if (damageEvent.IsPeriodic && damageEvent.StatusId == 861 && damageEvent.HasTargetStatusSnapshot)
+        {
+            // The saved target list is from placement. Resolve Dokumori again on impact.
+            targetStatuses = [..targetStatuses.Where(s => s.StatusId != 0xF09),
+                ..GetActive(packetTarget.EntityId, damageEvent.SeenAtUtc).Where(s => s.StatusId == 0xF09)];
+        }
+        // A retaliation is embedded in the enemy's attack packet. The defender
+        // deals the return hit and the original attacker receives it.
+        if (damageEvent.IsSourceEntry && damageEvent.AttributedSource is { } owner &&
+            ReactiveDamageStatusPolicy.IsKnown(damageEvent.StatusId))
+            return damageEvent with
+            {
+                SourceStatuses = owner.EntityId == packetTarget.EntityId ? targetStatuses :
+                    GetActive(owner.EntityId, damageEvent.SeenAtUtc),
+                TargetStatuses = sourceStatuses,
+                HasSourceStatusSnapshot = owner.EntityId == packetTarget.EntityId && damageEvent.HasTargetStatusSnapshot,
+                HasTargetStatusSnapshot = damageEvent.HasSourceStatusSnapshot,
+            };
         return damageEvent with
         {
             SourceStatuses = sourceStatuses,
             TargetStatuses = targetStatuses,
         };
+    }
+
+    internal ParsedDamageEvent ApplyQueenOwnerBuffs(ParsedDamageEvent hit)
+    {
+        if (!RaidBuffPolicy.IsQueenAttack(hit)) return hit;
+        // A Queen already deployed at a raid buff's onset can receive the
+        // owner's timed aura before the pet's first status-list notification.
+        var inherited = GetActive(hit.Source.OwnerEntityId, hit.SeenAtUtc)
+            .Where(s => s.StatusId is 786 or 2703 && !hit.SourceStatuses.Any(p =>
+                p.StatusId == s.StatusId && p.RemainingTime > 0)).ToArray();
+        return inherited.Length == 0 ? hit : hit with { SourceStatuses = [.. hit.SourceStatuses, .. inherited] };
     }
 
     public DamageStatusApplication ApplyFallback(DamageStatusApplication application)
@@ -373,11 +409,14 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
                 .FirstOrDefault();
             if (tracked is null)
             {
+                var resolved = ResolveObservedStrength(snapshot, targetEntityId, seenAtUtc);
+                if (!ReferenceEquals(snapshot, resolved))
+                    (enriched ??= snapshots.ToList())[index] = resolved;
                 continue;
             }
 
             enriched ??= snapshots.ToList();
-            enriched[index] = snapshot with
+            enriched[index] = ResolveObservedStrength(snapshot with
             {
                 Source = ChooseMoreCompleteSource(snapshot.Source, tracked.Application.Source),
                 Parameter = HasParameter(tracked.Application)
@@ -387,10 +426,52 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
                 AppliedParameter = snapshot.AppliedParameter ?? tracked.Application.AppliedParameter,
                 StatusSlot = snapshot.StatusSlot ?? tracked.Application.StatusSlot,
                 ApplicationSequence = snapshot.ApplicationSequence ?? tracked.Application.ApplicationSequence,
-            };
+            }, targetEntityId, seenAtUtc);
         }
 
         return enriched ?? snapshots;
+    }
+
+    private DamageStatusSnapshot ResolveObservedStrength(DamageStatusSnapshot snapshot, uint targetEntityId, DateTime seenAtUtc)
+    {
+        // Technical Finish can already be on this recipient when its sequenced
+        // landing arrives. The countdown identifies the cast that supplied the strength.
+        if (snapshot.StatusId == TechnicalFinish && snapshot.Source.EntityId != 0 &&
+            RaidBuffPolicy.HasUnknownStrength(snapshot) && snapshot.RemainingTime > 0 &&
+            pendingApplications.TryGetValue(new(targetEntityId, TechnicalFinish, snapshot.Source.EntityId), out var pending) &&
+            pending.AppliedParameter is { } strength && pending.SeenAtUtc <= seenAtUtc &&
+            (snapshot.ApplicationSequence is null or 0 || snapshot.ApplicationSequence == pending.ApplicationSequence) &&
+            Math.Abs((seenAtUtc - pending.SeenAtUtc).TotalSeconds -
+                (RaidBuffPolicy.GetDefaultDurationSeconds(TechnicalFinish) - snapshot.RemainingTime)) <= BuffStartToleranceSeconds)
+            return snapshot with { AppliedParameter = strength };
+
+        if (snapshot.StatusId == TechnicalFinish && snapshot.ApplicationSequence is > 0 and var sequence &&
+            snapshot.RemainingTime > 0 && RaidBuffPolicy.HasUnknownStrength(snapshot) &&
+            applicationHistory.TryGetValue((new StatusKey(targetEntityId, TechnicalFinish, snapshot.Source.EntityId), sequence),
+                out var announced) && announced.AppliedParameter is { } exactStrength && announced.SeenAtUtc <= seenAtUtc)
+            return snapshot with { RaidCreditAppliedParameter = exactStrength };
+
+        if (snapshot.StatusId != StandardFinishPartner || snapshot.Source.EntityId == 0 ||
+            !RaidBuffPolicy.HasUnknownStrength(snapshot) || !float.IsFinite(snapshot.RemainingTime) ||
+            snapshot.RemainingTime <= 0)
+            return snapshot;
+
+        var origin = new StatusKey(snapshot.Source.EntityId, StandardFinishSelf, snapshot.Source.EntityId);
+        var duration = RaidBuffPolicy.GetDefaultDurationSeconds(StandardFinishPartner);
+        var elapsed = duration - snapshot.RemainingTime;
+        PendingApplication? match = null;
+        foreach (var (key, cast) in applicationHistory)
+        {
+            if (key.Status != origin || cast.AppliedParameter is null || cast.SeenAtUtc > seenAtUtc)
+                continue;
+            if (snapshot.ApplicationSequence is > 0 ? cast.ApplicationSequence != snapshot.ApplicationSequence :
+                Math.Abs((seenAtUtc - cast.SeenAtUtc).TotalSeconds - elapsed) > BuffStartToleranceSeconds)
+                continue;
+            if (match is not null)
+                return snapshot;
+            match = cast;
+        }
+        return match is null ? snapshot : snapshot with { AppliedParameter = match.AppliedParameter };
     }
 
     private static DamageActorIdentity ChooseMoreCompleteSource(
@@ -438,7 +519,7 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
                 seenAtUtc < status.ExpiresAtUtc)
             .GroupBy(status => (status.Application.StatusId, status.Application.Source.EntityId))
             .Select(group => group.OrderByDescending(status => status.Application.SeenAtUtc).First())
-            .Select(status => new DamageStatusSnapshot(
+            .Select(status => ResolveObservedStrength(new DamageStatusSnapshot(
                 status.Application.StatusId,
                 status.Application.Source,
                 status.Application.Parameter,
@@ -448,7 +529,7 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
                 AppliedParameter = status.Application.AppliedParameter,
                 StatusSlot = status.Application.StatusSlot,
                 ApplicationSequence = status.Application.ApplicationSequence,
-            })
+            }, targetEntityId, seenAtUtc))
             .ToList();
     }
 
@@ -502,6 +583,10 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
         // A new sequenced landing is a replacement even when the previous buff is still active.
         startsApplication |= application.ObservationKind == DamageStatusObservationKind.Landing &&
             !(application.ApplicationSequence is > 0 && application.ApplicationSequence == status.Application.ApplicationSequence);
+        if (application.StatusId == StandardFinishPartner && application.ApplicationSequence is null or 0 &&
+            HasDuration(application) && application.SeenAtUtc.AddSeconds(application.DurationSeconds) >
+                status.ExpiresAtUtc.AddSeconds(BuffStartToleranceSeconds))
+            startsApplication = true;
         if (application.SeenAtUtc > status.Application.SeenAtUtc)
         {
             history.Add(new TrackedStatus(status.Application, status.ExpiresAtUtc)
@@ -533,7 +618,9 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
     {
         slots.Prune(seenAtUtc);
         foreach (var key in applicationHistory.Where(entry =>
-                     entry.Value.SeenAtUtc.AddSeconds(PendingApplicationRetentionSeconds) < seenAtUtc)
+                     entry.Value.SeenAtUtc.AddSeconds(entry.Key.Status.StatusId == StandardFinishSelf
+                         ? RaidBuffPolicy.GetDefaultDurationSeconds(StandardFinishPartner) + BuffStartToleranceSeconds
+                         : PendingApplicationRetentionSeconds) < seenAtUtc)
                      .Select(entry => entry.Key).ToArray())
             applicationHistory.Remove(key);
         if (pendingApplications.Count > 0)
@@ -544,10 +631,10 @@ internal sealed class RaidBuffTracker(bool confirmedOnly = false)
                 pendingApplications.Remove(key);
         }
         history.RemoveAll(status => (status.RemovedAtUtc ?? status.ExpiresAtUtc)
-            .AddSeconds(HistoryRetentionSeconds) < seenAtUtc);
+            .AddSeconds(historyRetentionSeconds) < seenAtUtc);
         foreach (var key in statuses
                      .Where(entry => (entry.Value.RemovedAtUtc ?? entry.Value.ExpiresAtUtc)
-                         .AddSeconds(HistoryRetentionSeconds) < seenAtUtc)
+                         .AddSeconds(historyRetentionSeconds) < seenAtUtc)
                      .Select(entry => entry.Key)
                      .ToList())
         {

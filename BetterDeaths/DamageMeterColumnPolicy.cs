@@ -2,6 +2,7 @@ namespace BetterDeaths;
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 public enum DamageMeterColumn
 {
@@ -18,6 +19,7 @@ public enum DamageMeterColumn
     TotalDamage = 11,
     Deaths = 12,
     HitCount = 13,
+    // Retained for reading older saved layouts.
     NeutralDamagePerSecond = 14,
     AdjustedDamagePerSecond = 15,
     EncounterDamagePerSecond = 16,
@@ -25,11 +27,15 @@ public enum DamageMeterColumn
 
 internal static class DamageMeterColumnPolicy
 {
+    public static IReadOnlyList<DamageMeterColumn> AvailableColumns { get; } =
+        Array.AsReadOnly(Enum.GetValues<DamageMeterColumn>().Where(IsEnabled).ToArray());
+
     private static readonly DamageMeterColumn[] DefaultColumns =
     [
         DamageMeterColumn.PlayerName,
         DamageMeterColumn.TotalDamage,
         DamageMeterColumn.DamagePerSecond,
+        DamageMeterColumn.RaidDamagePerSecond,
         DamageMeterColumn.DamagePercent,
     ];
 
@@ -42,8 +48,19 @@ internal static class DamageMeterColumnPolicy
     {
         return Enum.IsDefined(column) && column is not (
             DamageMeterColumn.JobIcon or DamageMeterColumn.EncounterDamagePerSecond or
-            DamageMeterColumn.RaidDamagePerSecond or DamageMeterColumn.NeutralDamagePerSecond or
-            DamageMeterColumn.AdjustedDamagePerSecond);
+            DamageMeterColumn.NeutralDamagePerSecond or DamageMeterColumn.AdjustedDamagePerSecond);
+    }
+
+    public static List<DamageMeterColumn> NormalizeSaved(IReadOnlyList<DamageMeterColumn>? columns, int configurationVersion)
+    {
+        // The previous default had no rDPS option. Only upgrade that exact layout once.
+        if (configurationVersion < 7 && columns is
+            [DamageMeterColumn.PlayerName, DamageMeterColumn.TotalDamage, DamageMeterColumn.DamagePerSecond, DamageMeterColumn.DamagePercent])
+        {
+            return CreateDefault();
+        }
+
+        return Normalize(columns);
     }
 
     public static List<DamageMeterColumn> Normalize(IEnumerable<DamageMeterColumn>? columns)

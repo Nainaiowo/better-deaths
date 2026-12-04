@@ -11,7 +11,8 @@ internal sealed record DamageStatusTimingUpdate(
 // Network slot updates own expiry. Reading a countdown must never move that expiry.
 internal sealed class DamageStatusTimingLedger
 {
-    private static readonly TimeSpan HistoryRetention = TimeSpan.FromSeconds(35);
+    internal const double HistoryRetentionSeconds = 35;
+    private static readonly TimeSpan HistoryRetention = TimeSpan.FromSeconds(HistoryRetentionSeconds);
     private readonly Dictionary<uint, Dictionary<byte, SlotState>> actors = [];
 
     public bool Observe(DamageStatusTimingUpdate update)

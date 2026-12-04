@@ -46,8 +46,11 @@ internal sealed class GcdHudPlacement
         var delta = mouse - startMouse;
         if (resizing)
             return start with { Width = Math.Clamp(start.Width + delta.X, MinWidth, Math.Max(MinWidth, viewport.X - start.Position.X)) };
-        return start with { Position = Vector2.Clamp(start.Position + delta, Vector2.Zero,
-            Vector2.Max(Vector2.Zero, viewport - new Vector2(start.Width, height))) };
+        return start with
+        {
+            Position = Vector2.Clamp(start.Position + delta, Vector2.Zero,
+            Vector2.Max(Vector2.Zero, viewport - new Vector2(start.Width, height)))
+        };
     }
 
     internal bool Finish(GcdPlacement current)

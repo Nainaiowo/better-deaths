@@ -215,7 +215,8 @@ internal sealed unsafe class GcdHudNode : IDisposable
         var size = new Vector2(Width, height);
         var accent = BetterDeathsThemeCatalog.GetTheme(plugin.Configuration).ModernAccentColor;
         var color = ImGui.ColorConvertFloat4ToU32(Vector4.Lerp(accent, Vector4.One, editable ? .38f : .12f)
-            with { W = editable ? .92f : .48f });
+            with
+        { W = editable ? .92f : .48f });
         DrawList.AddRect(Vector2.One, size - Vector2.One, color, 3, ImDrawFlags.None, editable ? 2 : 1);
         if (editable)
         {

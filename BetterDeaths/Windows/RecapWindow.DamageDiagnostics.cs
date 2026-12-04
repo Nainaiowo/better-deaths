@@ -23,6 +23,13 @@ public sealed partial class RecapWindow
             return;
         }
 
+        var periodicEvidence = configuration.PeriodicEvidenceEnabled;
+        if (DrawThemedCheckbox("Record periodic damage evidence", ref periodicEvidence))
+            plugin.SetPeriodicEvidenceEnabled(periodicEvidence);
+        if (ImGui.IsItemHovered())
+            SetThemedTooltip("Records received ticks, buff snapshots, candidate decisions, timing health and final damage. Keeps the latest 12 encounters locally.");
+        if (periodicEvidence) ImGui.TextWrapped(plugin.PeriodicEvidenceDirectory);
+        if (plugin.PeriodicEvidenceLastError is { } evidenceError) ImGui.TextColored(WarningColor, evidenceError);
         ImGui.TextDisabled("Opt-in traces for comparing a completed encounter with the finalized report event stream.");
         var traceEnabled = configuration.DebugDamageMeterTraceEnabled;
         if (DrawThemedCheckbox("Enable damage-meter trace", ref traceEnabled))

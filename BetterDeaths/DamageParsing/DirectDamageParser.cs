@@ -89,6 +89,8 @@ internal sealed class DirectDamageParser
                     CanCalibratePotency = packet.CanCalibratePotency && knownTargetScaling &&
                         target.Target.EntityId != 0 && singleDamageEffect && !isSourceEntry,
                     IsSecondaryTarget = isSecondaryTarget,
+                    ConfirmedRaidAmount = isDamage && !isSourceEntry && packet.HasDamageConfirmations &&
+                        packet.ActionSequence != 0 ? 0 : null,
                     MeterAmount = isDamage ? DecodeAmount(effect) : 0,
                     ElementType = (byte)(effect.Param1 >> 4),
                     ActionCategoryId = packet.ActionCategoryId,

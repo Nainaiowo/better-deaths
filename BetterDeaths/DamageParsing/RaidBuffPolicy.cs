@@ -86,7 +86,6 @@ internal static class RaidBuffPolicy
 
     private static readonly HashSet<uint> GuaranteedCriticalActionIds =
     [
-        0x8C6,  // Assassinate
         0x1D3F, // Midare Setsugekka
         0x4051, // Inner Chaos
         0x404F, // Chaotic Cyclone
@@ -113,7 +112,6 @@ internal static class RaidBuffPolicy
 
     private static readonly HashSet<uint> GuaranteedDirectHitActionIds =
     [
-        0x8C6,  // Assassinate
         0x4051, // Inner Chaos
         0x404F, // Chaotic Cyclone
         0x6499, // Primal Rend
@@ -136,8 +134,12 @@ internal static class RaidBuffPolicy
         return RelevantStatusIds.Contains(statusId);
     }
 
+    internal static bool IsQueenAttack(ParsedDamageEvent hit) => hit.Source.IsPet &&
+        hit.AttributedSource is { ClassJobId: 31 } owner && owner.EntityId == hit.Source.OwnerEntityId &&
+        hit.ActionId is 0x4078 or 0x4336 or 0x4077 or 0x64BB;
+
     public static bool UsesApplicationParameter(uint statusId) =>
-        statusId is 0x75A or 0x75D or 0xF2F or 0xF31 or 0xB94 or 0x71D or 0x71E or 0x839;
+        statusId is 0x75A or 0x75D or 0xF2F or 0xF31 or 0xB94 or 0x71D or 0x71E or 0x839 or 0xB5F;
 
     public static bool HasUnknownStrength(DamageStatusSnapshot status) =>
         UsesApplicationParameter(status.StatusId) && status.AppliedParameter is null &&
@@ -210,6 +212,7 @@ internal static class RaidBuffPolicy
 
     public static bool IsGuaranteedCritical(ParsedDamageEvent damageEvent)
     {
+        if (damageEvent.IsPeriodic) return false;
         if (GuaranteedCriticalActionIds.Contains(damageEvent.ActionId))
         {
             return true;
@@ -233,6 +236,7 @@ internal static class RaidBuffPolicy
 
     public static bool IsGuaranteedDirectHit(ParsedDamageEvent damageEvent)
     {
+        if (damageEvent.IsPeriodic) return false;
         if (GuaranteedDirectHitActionIds.Contains(damageEvent.ActionId))
         {
             return true;
@@ -264,8 +268,12 @@ internal static class RaidBuffPolicy
     }
 
     private static bool IsWeaponskill(ParsedDamageEvent damageEvent)
+        => damageEvent.ActionCategoryId == 3 && !damageEvent.IsAutoAttack;
+
+    internal static bool IsInnerReleaseWeaponskill(ParsedDamageEvent damageEvent)
     {
-        return damageEvent.ActionCategoryId == 3 && !damageEvent.IsAutoAttack;
+        return damageEvent.Source.ClassJobId == 21 && IsWeaponskill(damageEvent) &&
+            damageEvent.SourceStatuses.Any(s => s.StatusId == InnerReleaseStatusId && s.RemainingTime > 0);
     }
 
     private static double GetAppliedAmount(DamageStatusSnapshot status) =>

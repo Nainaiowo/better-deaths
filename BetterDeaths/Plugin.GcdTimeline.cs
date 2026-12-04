@@ -121,18 +121,18 @@ public sealed partial class Plugin
             row.ActionCategory.RowId is not (2 or 3 or 4)) return false;
         var combined = GcdHit.None;
         if (effects != null && targets != null)
-        for (var i = 0; i < Math.Min(count, MaxActionEffectTargets); i++)
-        {
-            var target = GetEntityIdFromRawTargetId(targets[i]);
-            if (target == source || target is 0 or InvalidActorEntityId) continue;
-            var hit = GcdHit.None;
-            foreach (ref readonly var e in effects[i].Effects)
-                hit |= GcdPersonalBuff.ReadHit(action, (ActionEffectKind)e.Type, e.Value, e.Param0, e.Param1, e.Param4);
-            if (hit == GcdHit.None) continue;
-            if (job is 29 or 30 or 36 && ObjectTable.SearchByEntityId(target) is IBattleNpc enemy &&
-                Has((Character*)enemy.Address, true, hit)) return true;
-            combined |= hit;
-        }
+            for (var i = 0; i < Math.Min(count, MaxActionEffectTargets); i++)
+            {
+                var target = GetEntityIdFromRawTargetId(targets[i]);
+                if (target == source || target is 0 or InvalidActorEntityId) continue;
+                var hit = GcdHit.None;
+                foreach (ref readonly var e in effects[i].Effects)
+                    hit |= GcdPersonalBuff.ReadHit(action, (ActionEffectKind)e.Type, e.Value, e.Param0, e.Param1, e.Param4);
+                if (hit == GcdHit.None) continue;
+                if (job is 29 or 30 or 36 && ObjectTable.SearchByEntityId(target) is IBattleNpc enemy &&
+                    Has((Character*)enemy.Address, true, hit)) return true;
+                combined |= hit;
+            }
         if (combined == GcdHit.None && action != 2270) return false;
         var gauge = PersonalGauge(job, now);
         return gauge.Seconds > 0 && GcdPersonalBuff.Benefits(gauge.Id, action, combined, false) ||
@@ -162,8 +162,12 @@ public sealed partial class Plugin
         if (!gcdStatusMetadata.TryGetValue(id, out var value))
             gcdStatusMetadata[id] = value = id >= GcdPersonalBuff.GaugeBase &&
                 DataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>().GetRowOrDefault(id % GcdPersonalBuff.GaugeBase) is { } a
-                ? (id switch { GcdPersonalBuff.LifeOfTheDragon => "Life of the Dragon",
-                    GcdPersonalBuff.BloodOfTheDragon => "Blood of the Dragon", _ => a.Name.ToString() }, a.Icon)
+                ? (id switch
+                {
+                    GcdPersonalBuff.LifeOfTheDragon => "Life of the Dragon",
+                    GcdPersonalBuff.BloodOfTheDragon => "Blood of the Dragon",
+                    _ => a.Name.ToString()
+                }, a.Icon)
                 : DataManager.GetExcelSheet<Lumina.Excel.Sheets.Status>().GetRowOrDefault(id) is { } row
                 ? (row.Name.ToString(), row.Icon) : (string.Empty, 0u);
         return value;
@@ -285,8 +289,15 @@ public sealed partial class Plugin
                 sample.Cast, sample.LastUse, sample.LockLeft > 0, sample.HasRawQueue);
             if (lastClipTrace != ids)
                 QueueDebugCaptureRecord(gcdBuffContext.Job == 30 ? "NinjaGcdClip" : "GcdClipTrace",
-                    new { Time = now, gcdBuffContext.Job, Actions = ids, sample.LockLeft,
-                        RecastElapsed = group->Elapsed, RecastTotal = group->Total });
+                    new
+                    {
+                        Time = now,
+                        gcdBuffContext.Job,
+                        Actions = ids,
+                        sample.LockLeft,
+                        RecastElapsed = group->Elapsed,
+                        RecastTotal = group->Total
+                    });
             lastClipTrace = ids;
         }
         else lastClipTrace = null;

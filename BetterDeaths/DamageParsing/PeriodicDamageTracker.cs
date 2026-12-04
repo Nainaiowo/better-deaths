@@ -4,14 +4,20 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 
-internal sealed class PeriodicDamageTracker
+internal sealed partial class PeriodicDamageTracker
 {
+    private volatile PeriodicEvidenceWatcher? evidence;
+    internal PeriodicEvidenceWatcher? Evidence { get => evidence; set => evidence = value; }
     private const double MinimumTickSpacingSeconds = 2.6;
     private const double UnknownDurationRetentionSeconds = 60.0;
     private const double DeferredStatusArrivalToleranceSeconds = 0.05;
     private const double DuplicateApplicationWindowSeconds = 0.5;
     private const double NormalStatusExpiryGraceSeconds = 1.0;
+    private const double DotLandingWindowSeconds = 2;
+    private const double BattleLogMatchSeconds = 1;
     private const double PeriodicStatusRetentionSeconds = 5.0;
+    // Leave time for queued callbacks before historical buff and slot records expire.
+    private const double BattleLogRecoverySeconds = DamageStatusTimingLedger.HistoryRetentionSeconds - 5;
     private const int MaximumLearnedTickSamples = 7;
     private const int MaximumPotencySamples = 1000;
     private const int MinimumObservedRateSamples = 11;
@@ -31,28 +37,207 @@ internal sealed class PeriodicDamageTracker
     private readonly Dictionary<string, HitRateSamples> sourceHitRateSamples = new(StringComparer.Ordinal);
     private readonly HashSet<uint> observedGroundDamageStatusIds = [];
     private readonly PeriodicDirectHitCompatibility directHitCompatibility = new();
-    private readonly RaidBuffTracker confirmedBuffs = new(confirmedOnly: true);
+    private readonly RaidBuffTracker confirmedBuffs = new(confirmedOnly: true,
+        historyRetentionSeconds: DamageStatusTimingLedger.HistoryRetentionSeconds);
     private readonly DamageStatusTimingLedger statusTiming = new();
     private readonly DamageStatusSlotTracker slots = new();
+    private readonly List<(uint Target, uint Status, DateTime Received)> battleLogDots = [];
+    private readonly Dictionary<uint, DateTime> dotCalibrationUntil = [];
+    private readonly Dictionary<(uint Actor, uint Job, byte Level), (byte Low, double Bonus)> healingCriticalSnapshots = [];
     private long nextApplicationGeneration;
+    private bool hasDuelStatuses;
+    private readonly Dictionary<uint, DateTime> lifeOfTheDragonStarts = [];
+
+    internal const uint NastrondReady = 0xF04;
+    private const double NastrondReadyDurationSeconds = 20.0;
+    private readonly Dictionary<uint, List<DragonReadinessWindow>> dragonReadiness = [];
+    private readonly record struct DragonReadinessWindow(DateTime Start, DateTime End);
+
+    private void BeginDragonReadiness(uint actorId, DateTime at)
+    {
+        if (!dragonReadiness.TryGetValue(actorId, out var windows))
+            dragonReadiness[actorId] = windows = [];
+        windows.RemoveAll(window => window.End < at.AddSeconds(-DamageStatusTimingLedger.HistoryRetentionSeconds));
+        if (windows.Any(window => window.Start == at))
+            return;
+        windows.Add(new(at, at.AddSeconds(NastrondReadyDurationSeconds + NormalStatusExpiryGraceSeconds)));
+    }
+
+    internal void EndDragonReadiness(uint actorId, DateTime at)
+    {
+        if (!dragonReadiness.TryGetValue(actorId, out var windows))
+            return;
+        for (var i = 0; i < windows.Count; i++)
+        {
+            var window = windows[i];
+            if (window.Start <= at && at < window.End)
+                windows[i] = window with { End = at };
+        }
+    }
+
+    private IReadOnlyList<DamageStatusSnapshot> ResolveDragonPeriodicModifier(DamageStatusApplication application,
+        IReadOnlyList<DamageStatusSnapshot> statuses)
+    {
+        var actor = application.Source;
+        if (actor.ClassJobId != 22 || actor.Level < 70 || !dragonReadiness.TryGetValue(actor.EntityId, out var windows))
+            return statuses;
+
+        // The personal tick estimator uses the readiness window inside Life of the Dragon.
+        // Store the window at application so a later Nastrond cannot change an earlier tick.
+        var at = application.SeenAtUtc;
+        var active = windows.FindLast(window => window.Start <= at && at < window.End);
+        var wasActive = statuses.Any(status => status.StatusId == GcdPersonalBuff.LifeOfTheDragon && status.RemainingTime > 0);
+        if ((active != default) == wasActive)
+            return statuses;
+        var adjusted = statuses.Where(status => status.StatusId != GcdPersonalBuff.LifeOfTheDragon).ToList();
+        if (active != default)
+            adjusted.Add(new(GcdPersonalBuff.LifeOfTheDragon, actor, 0, (float)(active.End - at).TotalSeconds));
+        return adjusted;
+    }
 
     public bool ObserveStatusTiming(DamageStatusTimingUpdate update) => statusTiming.Observe(update);
 
+    internal ParsedDamageEvent AttachJobSnapshot(ParsedDamageEvent hit)
+    {
+        var actor = hit.Source;
+        if (actor.IsPlayer && actor.ClassJobId == 22 && actor.Level >= 70 && !hit.IsSourceEntry)
+        {
+            // Geirskogul opens the gauge. Spending Nastrond Ready does not close it.
+            if (hit.ActionId == 3555)
+            {
+                if (hit.Outcome == DamageEventOutcome.Damage && hit.Amount > 0)
+                    lifeOfTheDragonStarts[actor.EntityId] = hit.SeenAtUtc;
+                return hit;
+            }
+            var statuses = WithDragonGauge(actor, hit.SeenAtUtc, hit.SourceStatuses);
+            return ReferenceEquals(statuses, hit.SourceStatuses) ? hit : hit with { SourceStatuses = statuses };
+        }
+        if (!actor.IsPlayer || hit.IsSourceEntry || hit.Outcome != DamageEventOutcome.Damage ||
+            !healingCriticalSnapshots.Remove((actor.EntityId, actor.ClassJobId, actor.Level), out var sample)) return hit;
+        return hit with { HealingSnapshotCriticalByte = sample.Low, HealingSnapshotCriticalBonus = sample.Bonus };
+    }
+
+    internal void EndDragonGauge(uint actorId) => lifeOfTheDragonStarts.Remove(actorId);
+
+    private IReadOnlyList<DamageStatusSnapshot> WithDragonGauge(DamageActorIdentity actor, DateTime time,
+        IReadOnlyList<DamageStatusSnapshot> statuses)
+    {
+        if (!lifeOfTheDragonStarts.TryGetValue(actor.EntityId, out var start) || time < start ||
+            time >= start.AddSeconds(20) || statuses.Any(s => s.StatusId == GcdPersonalBuff.LifeOfTheDragon))
+            return statuses;
+        // The gauge has no ordinary status slot. Place it before a more recent
+        // Lance Charge or Power Surge refresh when reconstructing the buff order.
+        var gauge = new DamageStatusSnapshot(GcdPersonalBuff.LifeOfTheDragon, actor, 0, (float)(start.AddSeconds(20) - time).TotalSeconds);
+        var elapsed = (time - start).TotalSeconds;
+        var ordered = statuses.ToList();
+        var newer = ordered.FindIndex(status =>
+        {
+            if (status.StatusId is not (0x748 or 0x77A or 0xAA0) || status.RemainingTime <= 0) return false;
+            if (this.statuses.TryGetValue(new(actor.EntityId, status.StatusId, actor.EntityId), out var tracked) &&
+                tracked.Application.ObservationKind is DamageStatusObservationKind.Announcement or DamageStatusObservationKind.Landing &&
+                tracked.Application.SeenAtUtc <= time && tracked.RemovedAtUtc is null)
+                return tracked.Application.SeenAtUtc > start;
+            return elapsed + status.RemainingTime > PersonalDamageModifierPolicy.GetDefaultDurationSeconds(status.StatusId);
+        });
+        ordered.Insert(newer < 0 ? ordered.Count : newer, gauge);
+        return ordered;
+    }
+
+    internal ParsedDamageEvent ResolveQueenRaidBuffs(ParsedDamageEvent hit)
+    {
+        // A newly spawned Queen can already have the party auras in its status
+        // slots several attacks before the first separate gain notification.
+        if (hit.HasSourceStatusSnapshot || !RaidBuffPolicy.IsQueenAttack(hit))
+            return hit;
+
+        var timed = statusTiming.Resolve(hit.Source.EntityId, hit.SourceStatuses, hit.SeenAtUtc);
+        if (ReferenceEquals(timed, hit.SourceStatuses)) return hit;
+        return hit with
+        {
+            SourceStatuses = hit.SourceStatuses.Where(s => s.StatusId is not (786 or 2703))
+            .Concat(timed.Where(s => s.StatusId is 786 or 2703 && s.RemainingTime > 0)).ToArray()
+        };
+    }
+
     public void ResetStatusTiming() => statusTiming.Clear();
+
+    public void ObserveBattleLogDot(uint targetId, uint statusId, DateTime capturedAtUtc)
+    {
+        if (targetId == 0 || PeriodicDamageRefreshPolicy.BattleLogDot(statusId).Action == 0)
+            return;
+
+        // Chat and action callbacks can arrive in either order before the action queue drains.
+        battleLogDots.RemoveAll(entry => entry.Received < capturedAtUtc.AddSeconds(-50));
+        if (battleLogDots.Count == 256)
+            battleLogDots.RemoveAt(0);
+        battleLogDots.Add((targetId, statusId, capturedAtUtc));
+    }
+
+    public bool IsWaitingForBattleLog(PeriodicDamageTick tick, DateTime now)
+    {
+        foreach (var effect in tick.TargetEffects)
+        {
+            if (effect.RemainingTime <= 0 || !statuses.TryGetValue(new(tick.Target.EntityId, effect.StatusId, effect.SourceId), out var tracked) ||
+                !tracked.AwaitingStatusConfirmation || !IsBattleLogDotCast(tracked.Application))
+                continue;
+            var cast = tracked.Application;
+            if (cast.ActionId == PeriodicDamageRefreshPolicy.IronJawsActionId && tracked.PreviousBiteDuration > 0)
+                continue; // The previous bite already provides an independent refresh countdown.
+            if (now < cast.SeenAtUtc.AddSeconds(BattleLogMatchSeconds) &&
+                !battleLogDots.Any(n => MatchesBattleLogNotice(cast, n)))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsBattleLogDotCast(DamageStatusApplication cast) =>
+        cast.ActionId != 0 && (cast.ActionId == PeriodicDamageRefreshPolicy.BattleLogDot(cast.StatusId).Action ||
+            cast.ActionId == PeriodicDamageRefreshPolicy.IronJawsActionId && PeriodicDamageRefreshPolicy.IsBardBite(cast.StatusId)) &&
+        cast.ObservationKind == DamageStatusObservationKind.Announcement;
+
+    private static bool MatchesBattleLogNotice(DamageStatusApplication cast, (uint Target, uint Status, DateTime Received) notice) =>
+        notice.Target == cast.Target.EntityId && notice.Status == cast.StatusId &&
+        Math.Abs((notice.Received - (cast.CapturedAtUtc ?? cast.SeenAtUtc)).TotalSeconds) <= BattleLogMatchSeconds;
 
     public void Observe(DamageStatusApplication application, DamageStatusApplication? capturedApplication = null, bool observeSnapshots = true)
     {
+        if (application.IsPeriodicDamage && !application.IsRemoval && application.Source.ClassJobId == 22 &&
+            application.Source.Level >= 70)
+            application = application with { SourceStatuses = WithDragonGauge(application.Source, application.SeenAtUtc, application.SourceStatuses) };
+        if (application.StatusId == NastrondReady && application.Source.IsPlayer &&
+            application.Source.EntityId == application.Target.EntityId)
+        {
+            if (application.IsRemoval)
+                EndDragonReadiness(application.Target.EntityId, application.SeenAtUtc);
+            else if (application.ActionId == 3555 && application.ObservationKind == DamageStatusObservationKind.Announcement)
+                BeginDragonReadiness(application.Target.EntityId, application.SeenAtUtc);
+        }
         var replaced = slots.Observe(application);
         ObserveStatus(application, capturedApplication, observeSnapshots);
+        if (IsBattleLogDotCast(application))
+            dotCalibrationUntil[application.Source.EntityId] = application.SeenAtUtc.AddSeconds(DotLandingWindowSeconds);
         if (replaced is not null)
             Retire(replaced.Target.EntityId, replaced.StatusId, replaced.Source.EntityId, replaced.SeenAtUtc, replaced.StatusSlot);
     }
 
     private void ObserveStatus(DamageStatusApplication application, DamageStatusApplication? capturedApplication, bool observeSnapshots)
     {
+        if (DamageStatusCapturePolicy.IsDuelStatus(application.StatusId)) hasDuelStatuses = true;
         if (observeSnapshots)
             confirmedBuffs.ObserveSnapshots(capturedApplication ?? application);
         confirmedBuffs.Observe(application);
+        // Equilibrium and Shake It Off (Over Time) encode the caster's periodic
+        // crit chance. Shield and mitigation parameters use different encodings.
+        if (!application.IsRemoval && application.Source.ClassJobId == 21 &&
+            (application.ActionId, application.StatusId) is (3552, 2681) or (7388, 2108) &&
+            application.CriticalRateLowByte is { } low && application.ObservationKind == DamageStatusObservationKind.Announcement)
+        {
+            var actor = application.Source;
+            var bonus = application.SourceStatuses.Where(s => s.RemainingTime > 0)
+                .SelectMany(s => RaidBuffPolicy.GetEffects(s, false, actor))
+                .Where(e => e.Kind == RaidBuffEffectKind.CriticalChance).Sum(e => e.Amount);
+            healingCriticalSnapshots[(actor.EntityId, actor.ClassJobId, actor.Level)] = (low, bonus);
+        }
         if (application.IsRemoval)
         {
             Retire(application.Target.EntityId, application.StatusId, application.Source.EntityId, application.SeenAtUtc);
@@ -61,8 +246,8 @@ internal sealed class PeriodicDamageTracker
 
         if (application.Source.EntityId != 0 && (application.Source.IsPlayer || application.Source.IsPartyMember))
         {
-            GetSourceSamples(application.Source, application.SourceBaseRates);
-            directHitCompatibility.ObserveContext(application.Source, application.SourceBaseRates);
+            GetSourceSamples(application.Source, application.SourceBaseRates, application.SeenAtUtc);
+            directHitCompatibility.ObserveContext(application.Source, application.SourceBaseRates, Evidence, application.SeenAtUtc);
         }
 
         var nominalExpiresAtUtc = application.DurationSeconds > 0.0f
@@ -121,14 +306,23 @@ internal sealed class PeriodicDamageTracker
         // Target DoTs can expire between a replacement cast and its status result.
         // Preserve the pending snapshot, without changing ground-effect attribution.
         foreach (var status in statuses.Values.Concat(statusHistory)
-                     .Where(status => (!status.AwaitingStatusConfirmation || IsGroundDamageStatus(status.Application.StatusId)) &&
-                         status.Application.Target.EntityId == targetEntityId &&
+                     .Where(status => status.Application.Target.EntityId == targetEntityId &&
                          status.Application.StatusId == statusId && status.Application.SeenAtUtc <= removedAtUtc &&
                          (statusSlot is null || status.Application.StatusSlot == statusSlot) &&
                          (sourceEntityId == 0 || status.Application.Source.EntityId == sourceEntityId)))
         {
+            if (status.AwaitingStatusConfirmation && !IsGroundDamageStatus(statusId))
+            {
+                if (statusSlot is null && PeriodicDamageRefreshPolicy.BattleLogDot(statusId).Action != 0 &&
+                    (status.PendingRemovalAtUtc is null || status.PendingRemovalAtUtc < removedAtUtc))
+                    status.PendingRemovalAtUtc = removedAtUtc;
+                continue;
+            }
+            if (statusSlot is null)
+                status.SlotReplacementOnly = false;
             if (status.RemovedAtUtc is null || status.RemovedAtUtc > removedAtUtc)
             {
+                status.SlotReplacementOnly = statusSlot is not null && status.RemovedAtUtc is null;
                 status.RemovedAtUtc = removedAtUtc;
             }
         }
@@ -228,6 +422,22 @@ internal sealed class PeriodicDamageTracker
                 }
             }
         }
+
+        if (dotCalibrationUntil.TryGetValue(packet.Source.EntityId, out var until) && packet.SeenAtUtc <= until)
+        {
+            // Save changing calibration only between a DoT cast and its possible
+            // landing. A later combined tick must never introduce newer samples.
+            foreach (var tracked in statuses.Values)
+            {
+                var cast = tracked.Application;
+                if (cast.Source.EntityId != packet.Source.EntityId || !tracked.AwaitingStatusConfirmation ||
+                    !IsBattleLogDotCast(cast) ||
+                    packet.SeenAtUtc < cast.SeenAtUtc || packet.SeenAtUtc > cast.SeenAtUtc.AddSeconds(DotLandingWindowSeconds))
+                    continue;
+                (tracked.DotCalibration ??= []).Add(new(packet.SeenAtUtc, GetCompatibilityCalibration(cast.Source),
+                    directHitCompatibility.GetCounts(cast.Source.EntityId)));
+            }
+        }
     }
 
     public void ObserveActionSnapshots(DamageActionPacket packet) => confirmedBuffs.ObserveSnapshots(packet);
@@ -251,10 +461,10 @@ internal sealed class PeriodicDamageTracker
             healingEventIds.Remove(healingEventOrder.Dequeue());
         }
 
-        GetSourceSamples(source, source.IsPet ? null : packet.SourceBaseRates);
+        GetSourceSamples(source, source.IsPet ? null : packet.SourceBaseRates, packet.SeenAtUtc);
         var sourceKey = GetActorKey(source);
         var critical = (effect.Param1 & 0x20) != 0;
-        ObserveCompatibilityCritical(sourceKey, critical, packet.ActionId, packet.SourceStatuses, target.TargetStatuses,
+        ObserveCompatibilityCritical(sourceKey, source.EntityId, id, packet.SeenAtUtc, critical, packet.ActionId, packet.SourceStatuses, target.TargetStatuses,
             statusTiming.Resolve(source.EntityId, packet.SourceStatuses, packet.SeenAtUtc));
 
         // Reflections, lifesteal and extra triggered heals still provide crit
@@ -282,9 +492,27 @@ internal sealed class PeriodicDamageTracker
             sample /= multiplier;
         }
         samples.Add(double.IsFinite(sample) && sample > 0 ? sample : 0);
+        Evidence?.Record("HealingPotencyCalibration", packet.SeenAtUtc, new
+        {
+            EventId = id,
+            SourceId = source.EntityId,
+            TargetId = target.Target.EntityId,
+            packet.ActionId,
+            packet.PacketSequence,
+            packet.ActionSequence,
+            target.TargetIndex,
+            effect.EffectIndex,
+            packet.HealingPotency,
+            packet.HasSourceStatusSnapshot,
+            target.HasTargetStatusSnapshot,
+            Critical = critical,
+            Sample = sample,
+            IndexAfter = samples.HistoryIndex,
+            samples.PositiveCount,
+        });
     }
 
-    private void ObserveCompatibilityCritical(string sourceKey, bool critical, uint actionId,
+    private void ObserveCompatibilityCritical(string sourceKey, uint sourceId, string eventId, DateTime seenAtUtc, bool critical, uint actionId,
         IReadOnlyList<DamageStatusSnapshot> sourceStatuses, IReadOnlyList<DamageStatusSnapshot> targetStatuses,
         IReadOnlyList<DamageStatusSnapshot> timedSourceStatuses)
     {
@@ -293,11 +521,26 @@ internal sealed class PeriodicDamageTracker
             samples = new CompatibilityCriticalSamples();
             compatibilityCriticalSamples[sourceKey] = samples;
         }
-        if (!PeriodicCalibrationPolicy.ExcludesCriticalSample(actionId, sourceStatuses, targetStatuses, timedSourceStatuses))
+        var beforeCount = samples.Count;
+        var beforeRate = samples.Rate;
+        var excluded = PeriodicCalibrationPolicy.ExcludesCriticalSample(actionId, sourceStatuses, targetStatuses, timedSourceStatuses);
+        if (!excluded)
         {
             samples.Rate = (samples.Rate * samples.Count + (critical ? 1.0 : 0.0)) / (samples.Count + 1);
             samples.Count++;
         }
+        Evidence?.Record("CriticalCalibration", seenAtUtc, new
+        {
+            SourceId = sourceId,
+            EventId = eventId,
+            ActionId = actionId,
+            Critical = critical,
+            Counted = !excluded,
+            BeforeCount = beforeCount,
+            BeforeRate = beforeRate,
+            AfterCount = samples.Count,
+            AfterRate = samples.Rate,
+        });
     }
 
     public void ObserveDirectDamage(IEnumerable<ParsedDamageEvent> damageEvents, bool observeSnapshots = true)
@@ -307,13 +550,14 @@ internal sealed class PeriodicDamageTracker
             if (observeSnapshots && !damageEvent.IsPeriodic)
                 confirmedBuffs.ObserveSnapshots(damageEvent);
             var timedSourceStatuses = statusTiming.Resolve(damageEvent.Source.EntityId, damageEvent.SourceStatuses, damageEvent.SeenAtUtc);
-            directHitCompatibility.Observe(damageEvent, timedSourceStatuses);
+            directHitCompatibility.Observe(damageEvent, timedSourceStatuses, Evidence);
             if (!damageEvent.IsPeriodic && damageEvent.Outcome == DamageEventOutcome.Damage &&
                 (damageEvent.Source.IsPlayer || damageEvent.Source.IsPartyMember || damageEvent.Source.IsPet) &&
                 !damageEvent.Source.IsLimitBreak && damageEvent.ActionCategoryId != 9)
             {
-                GetSourceSamples(damageEvent.Source, damageEvent.Source.IsPet ? null : damageEvent.SourceBaseRates);
-                ObserveCompatibilityCritical(GetActorKey(damageEvent.Source), damageEvent.Critical, damageEvent.ActionId,
+                GetSourceSamples(damageEvent.Source, damageEvent.Source.IsPet ? null : damageEvent.SourceBaseRates, damageEvent.SeenAtUtc);
+                ObserveCompatibilityCritical(GetActorKey(damageEvent.Source), damageEvent.Source.EntityId, damageEvent.EventId,
+                    damageEvent.SeenAtUtc, damageEvent.Critical, damageEvent.ActionId,
                     damageEvent.SourceStatuses, damageEvent.TargetStatuses, timedSourceStatuses);
             }
             if (damageEvent.IsPeriodic || damageEvent.MeterEligibility != DamageMeterEligibility.Eligible ||
@@ -330,7 +574,7 @@ internal sealed class PeriodicDamageTracker
             }
 
             var sourceKey = GetActorKey(source);
-            var rateSamples = GetSourceSamples(source, damageEvent.SourceBaseRates);
+            var rateSamples = GetSourceSamples(source, damageEvent.SourceBaseRates, damageEvent.SeenAtUtc);
 
             var effects = GetApplicableEffects(
                 damageEvent.SourceStatuses,
@@ -402,6 +646,16 @@ internal sealed class PeriodicDamageTracker
 
     public IReadOnlyList<ParsedDamageEvent> Process(PeriodicDamageTick tick)
     {
+        var hits = ResolveTick(tick);
+        // Stamp the whole packet once. A same-frame clear can arrive after the queue drains.
+        if (tick.StatusId != 0 || tick.Target.IsPlayer || tick.TargetHp is not { CurrentHp: 0, MaxHp: > 0 } ||
+            !tick.TargetStatusesClearedOnDeath)
+            return hits;
+        return hits.Select(hit => hit with { ExcludedFromPersonalMeter = true }).ToArray();
+    }
+
+    private IReadOnlyList<ParsedDamageEvent> ResolveTick(PeriodicDamageTick tick)
+    {
         if (tick.Amount == 0)
         {
             return [];
@@ -412,6 +666,9 @@ internal sealed class PeriodicDamageTracker
         {
             ConfirmGroundDamageStatus(tick.StatusId);
             var matchingStatuses = FindGroundStatuses(tick);
+            if (Evidence is not null)
+                foreach (var ground in statuses.Values.Where(s => s.Application.StatusId == tick.StatusId))
+                    RecordCandidate(tick, ground, matchingStatuses.Contains(ground) ? "GroundCandidate" : "GroundInactiveOrOtherTarget");
             if (tick.Source is not null && tick.Source.EntityId != 0)
             {
                 var matchingStatus = matchingStatuses.FirstOrDefault(status =>
@@ -454,22 +711,11 @@ internal sealed class PeriodicDamageTracker
                     tick.Amount)];
             }
 
-            var unknownGroundSource = CreateUnknownSource(!tick.Target.IsPlayer);
-            return [CreateEvent(
-                tick,
-                null,
-                unknownGroundSource,
-                tick.Amount,
-                tick.Amount,
-                DamageAttributionQuality.Unattributed,
-                0,
-                PeriodicAllocationBasis.Unattributed,
-                0,
-                0.0)];
+            return [CreateUnattributedTick(tick)];
         }
 
         var candidates = statuses.Values.Concat(statusHistory)
-            .Where(status => IsEligibleForTick(status, tick))
+            .Where(status => GetTickRejection(status, tick) is null)
             .GroupBy(status => (status.Application.Source.EntityId,
                 PeriodicDamageRefreshPolicy.GetExclusiveFamily(status.Application.StatusId) ?? status.Application.StatusId))
             .Select(group => group.Where(status => status.ActivatedAtUtc <= tick.SeenAtUtc)
@@ -477,31 +723,44 @@ internal sealed class PeriodicDamageTracker
                 .ThenByDescending(status => status.ApplicationGeneration).FirstOrDefault() ??
                 group.OrderBy(status => status.ActivatedAtUtc)
                     .ThenByDescending(status => status.ApplicationGeneration).First())
-            .OrderBy(status => status.Application.Source.EntityId)
-            .ThenBy(status => status.Application.StatusId)
             .ToList();
+        RecordInitialCandidates(tick, candidates);
+        IncludeObservedDots(tick, candidates);
+        candidates.Sort((a, b) =>
+        {
+            var bySource = a.Application.Source.EntityId.CompareTo(b.Application.Source.EntityId);
+            return bySource != 0 ? bySource : a.Application.StatusId.CompareTo(b.Application.StatusId);
+        });
         if (candidates.Count > 1)
         {
             // Exhausted snapshots must not take a share of another effect's tick.
             // With one candidate, the packet still provides an unambiguous amount.
             candidates.RemoveAll(status =>
-                PeriodicDamageRefreshPolicy.GetMaximumTicks(status.Application.StatusId) is { } maximumTicks &&
-                status.TickCount >= maximumTicks);
+            {
+                if (PeriodicDamageRefreshPolicy.GetMaximumTicks(status.Application.StatusId) is not { } maximumTicks ||
+                    status.TickCount < maximumTicks) return false;
+                RecordCandidate(tick, status, "MaximumTicksReached");
+                return true;
+            });
+        }
+        List<TrackedStatus>? immune = null;
+        if (hasDuelStatuses)
+        {
+            // In the duel only Epic Heroes can damage Epic Villain, and only
+            // Fated Heroes can damage Fated Villain. This gate changes mid-DoT.
+            var wrongHero = HasStatus(tick.Target.EntityId, 0x1061) ? 0x1062u :
+                HasStatus(tick.Target.EntityId, 0x1063) ? 0x1060u : 0u;
+            if (wrongHero != 0)
+            {
+                immune = candidates.Where(s => HasStatus(s.Application.Source.EntityId, wrongHero)).ToList();
+                if (Evidence is not null)
+                    foreach (var s in immune) RecordCandidate(tick, s, "TargetImmune");
+                candidates.RemoveAll(immune.Contains);
+            }
         }
         if (candidates.Count == 0)
         {
-            var unknownSource = CreateUnknownSource(!tick.Target.IsPlayer);
-            return [CreateEvent(
-                tick,
-                null,
-                unknownSource,
-                tick.Amount,
-                tick.Amount,
-                DamageAttributionQuality.Unattributed,
-                0,
-                PeriodicAllocationBasis.Unattributed,
-                0,
-                0.0)];
+            return WithImmune([CreateUnattributedTick(tick)]);
         }
 
         if (candidates.Count == 1)
@@ -511,7 +770,7 @@ internal sealed class PeriodicDamageTracker
             candidate.TickCount++;
             ConsumeLateTickIfNeeded(candidate, tick.SeenAtUtc);
             Learn(candidate, tick.Amount);
-            return [CreateEvent(
+            return WithImmune([CreateEvent(
                 tick,
                 candidate,
                 candidate.Application.Source,
@@ -521,7 +780,7 @@ internal sealed class PeriodicDamageTracker
                 0,
                 PeriodicAllocationBasis.SingleCandidate,
                 1,
-                tick.Amount)];
+                tick.Amount)]);
         }
 
         var allocations = Allocate(tick.Amount, candidates);
@@ -532,6 +791,7 @@ internal sealed class PeriodicDamageTracker
             if (allocations[index].Amount == 0 &&
                 !CanUseMeterEstimate(candidate.Application.Source, candidate.CompatibilityEstimate))
             {
+                RecordCandidate(tick, candidate, "ZeroShareWithoutEstimate");
                 continue;
             }
 
@@ -551,8 +811,40 @@ internal sealed class PeriodicDamageTracker
                 allocations[index].Weight));
         }
 
-        return events;
+        return WithImmune(events);
+
+        bool HasStatus(uint actor, uint statusId) => statuses.Values.Any(s =>
+            s.Application.Target.EntityId == actor && s.Application.StatusId == statusId &&
+            s.ActivatedAtUtc <= tick.SeenAtUtc && s.NominalExpiresAtUtc >= tick.SeenAtUtc &&
+            s.Application.ObservationKind != DamageStatusObservationKind.Announcement &&
+            (s.RemovedAtUtc is null || tick.SeenAtUtc < s.RemovedAtUtc));
+
+        IReadOnlyList<ParsedDamageEvent> WithImmune(IReadOnlyList<ParsedDamageEvent> eligible)
+        {
+            if (immune is null || immune.Count == 0) return eligible;
+            var result = eligible.ToList();
+            foreach (var status in immune)
+            {
+                status.LastTickAtUtc = tick.SeenAtUtc;
+                status.TickCount++;
+                ConsumeLateTickIfNeeded(status, tick.SeenAtUtc);
+                result.Add(CreateEvent(tick, status, status.Application.Source, 0, 0,
+                    DamageAttributionQuality.Exact, result.Count, PeriodicAllocationBasis.None, 0, 0) with
+                {
+                    MeterAmount = 0,
+                    ConfirmedRaidAmount = 0,
+                    PeriodicMeterUsesEstimate = false,
+                    AttributionQuality = DamageAttributionQuality.Exact,
+                    PeriodicEstimateUnavailableReason = "Target immunity"
+                });
+            }
+            return result;
+        }
     }
+
+    private ParsedDamageEvent CreateUnattributedTick(PeriodicDamageTick tick) =>
+        CreateEvent(tick, null, CreateUnknownSource(!tick.Target.IsPlayer), tick.Amount, tick.Amount,
+            DamageAttributionQuality.Unattributed, 0, PeriodicAllocationBasis.Unattributed, 0, 0.0);
 
     public void Clear(bool preserveCalibration = false, bool preserveConfirmedBuffs = false)
     {
@@ -561,6 +853,12 @@ internal sealed class PeriodicDamageTracker
         if (!preserveConfirmedBuffs)
             confirmedBuffs.Clear();
         statuses.Clear();
+        battleLogDots.Clear();
+        dotCalibrationUntil.Clear();
+        hasDuelStatuses = false;
+        lifeOfTheDragonStarts.Clear();
+        dragonReadiness.Clear();
+        healingCriticalSnapshots.Clear();
         slots.Clear();
         statusHistory.Clear();
         learnedApplicationTicks.Clear();
@@ -574,6 +872,7 @@ internal sealed class PeriodicDamageTracker
 
     public void ClearCalibration()
     {
+        Evidence?.Record("CalibrationCleared", DateTime.UtcNow, new { Actors = sourceHitRateSamples.Count });
         sourcePotencySamples.Clear();
         compatibilityPotencySamples.Clear();
         compatibilityHealingSamples.Clear();
@@ -584,7 +883,7 @@ internal sealed class PeriodicDamageTracker
         directHitCompatibility.Clear();
     }
 
-    private HitRateSamples GetSourceSamples(DamageActorIdentity source, DamageBaseRateSnapshot? knownRates)
+    private HitRateSamples GetSourceSamples(DamageActorIdentity source, DamageBaseRateSnapshot? knownRates, DateTime seenAtUtc)
     {
         var key = GetActorKey(source);
         sourceHitRateSamples.TryGetValue(key, out var samples);
@@ -594,6 +893,20 @@ internal sealed class PeriodicDamageTracker
              knownRates is not null && samples.KnownCriticalRate is not null &&
              (knownRates.Critical != samples.KnownCriticalRate || knownRates.DirectHit != samples.KnownDirectHitRate)))
         {
+            Evidence?.Record("CalibrationHistoryReset", seenAtUtc, new
+            {
+                SourceId = source.EntityId,
+                PreviousJob = samples.Identity.ClassJobId,
+                source.ClassJobId,
+                PreviousLevel = samples.Identity.Level,
+                source.Level,
+                samples.KnownCriticalRate,
+                samples.KnownDirectHitRate,
+                NewAttributes = knownRates,
+                CriticalSamples = compatibilityCriticalSamples.GetValueOrDefault(key)?.Count,
+                DamageSamples = compatibilityPotencySamples.GetValueOrDefault(key)?.PositiveCount,
+                HealingSamples = compatibilityHealingSamples.GetValueOrDefault(key)?.PositiveCount,
+            });
             sourcePotencySamples.Remove(key);
             compatibilityPotencySamples.Remove(key);
             compatibilityHealingSamples.Remove(key);
@@ -643,28 +956,211 @@ internal sealed class PeriodicDamageTracker
             .ToList();
     }
 
-    private bool IsEligibleForTick(TrackedStatus status, PeriodicDamageTick tick)
+    private string? GetTickRejection(TrackedStatus status, PeriodicDamageTick tick)
     {
         // Buffering tolerates delivery order, not activation after the tick's timestamp.
-        if (!status.Application.IsPeriodicDamage ||
-            IsGroundDamageStatus(status.Application.StatusId) ||
-            status.Application.Target.EntityId != tick.Target.EntityId ||
-            // Combined ticks resolve after same-frame removals. The retired
-            // caster must not receive a share at the removal boundary.
-            status.RemovedAtUtc is { } removedAtUtc && tick.SeenAtUtc >= removedAtUtc ||
-            status.ActivatedAtUtc is not { } activatedAtUtc ||
-            tick.SeenAtUtc < activatedAtUtc ||
-            !IsActiveAt(
-                status,
-                tick.SeenAtUtc,
-                allowDeferredApplication: false,
-                allowLatePeriodicTick: true))
+        if (!status.Application.IsPeriodicDamage) return "NonPeriodic";
+        if (IsGroundDamageStatus(status.Application.StatusId)) return "GroundStatus";
+        if (status.Application.Target.EntityId != tick.Target.EntityId) return "DifferentTarget";
+        if (status.RemovedAtUtc is { } removed && tick.SeenAtUtc >= removed) return "Removed";
+        if (status.ActivatedAtUtc is not { } activated) return "Unconfirmed";
+        if (tick.SeenAtUtc < activated) return "BeforeActivation";
+        if (!IsActiveAt(status, tick.SeenAtUtc, allowDeferredApplication: false, allowLatePeriodicTick: true))
+            return "OutsideApplicationLifetime";
+        return status.LastTickAtUtc is null || (tick.SeenAtUtc - status.LastTickAtUtc.Value).TotalSeconds >= MinimumTickSpacingSeconds
+            ? null : "MinimumTickSpacing";
+    }
+
+    // A combined tick carries a separate read of the boss's status list. Match
+    // its countdown against a recorded application before reusing that snapshot.
+    private void IncludeObservedDots(PeriodicDamageTick tick, List<TrackedStatus> candidates)
+    {
+        foreach (var effect in tick.TargetEffects)
         {
+            if (PeriodicDamageRefreshPolicy.BattleLogDot(effect.StatusId).Action == 0) { RecordSlot(tick, effect, "UnsupportedRecovery"); continue; }
+            if (effect.SourceId == 0) { RecordSlot(tick, effect, "MissingSource"); continue; }
+            if (!(effect.RemainingTime > 0 && effect.RemainingTime <= 9999)) { RecordSlot(tick, effect, "InvalidCountdown"); continue; }
+            if (!statuses.TryGetValue(new(tick.Target.EntityId, effect.StatusId, effect.SourceId), out var tracked))
+            { RecordSlot(tick, effect, "NoTrackedApplication"); continue; }
+            if (tracked.Application.SeenAtUtc > tick.SeenAtUtc) { RecordCandidate(tick, tracked, "CastAfterTick"); continue; }
+            if (candidates.Contains(tracked)) { RecordSlot(tick, effect, "AlreadyEligible"); continue; }
+            if (tracked.LastTickAtUtc is { } last && (tick.SeenAtUtc - last).TotalSeconds < MinimumTickSpacingSeconds)
+            { RecordCandidate(tick, tracked, "MinimumTickSpacing"); continue; }
+
+            var expiry = tick.SeenAtUtc.AddSeconds(effect.RemainingTime);
+            var family = PeriodicDamageRefreshPolicy.GetExclusiveFamily(effect.StatusId) ?? effect.StatusId;
+            if (tick.TargetEffects.Count(s => s.SourceId == effect.SourceId && s.RemainingTime > 0 &&
+                    (PeriodicDamageRefreshPolicy.GetExclusiveFamily(s.StatusId) ?? s.StatusId) == family) != 1)
+            { RecordSlot(tick, effect, "AmbiguousFamilySlots"); continue; }
+            // Without the previous bite's confirmed duration, an Iron Jaws refresh
+            // needs the same independent cast, battle-log notice and slot evidence as a new bite.
+            if (tracked.Application.ActionId != PeriodicDamageRefreshPolicy.IronJawsActionId ||
+                tracked.AwaitingStatusConfirmation && tracked.PreviousBiteDuration <= 0)
+            {
+                if (!TryRecoverBattleLogDot(tracked, tick, effect))
+                {
+                    // A refresh has been announced but the slot can still show
+                    // the previous application until the replacement lands.
+                    if (!tracked.AwaitingStatusConfirmation)
+                    { RecordCandidate(tick, tracked, "NoPendingRefresh"); continue; }
+                    var prior = statusHistory.LastOrDefault(s =>
+                        s.Application.Target.EntityId == tick.Target.EntityId && s.Application.StatusId == effect.StatusId &&
+                        s.Application.Source.EntityId == effect.SourceId && s.BattleLogLanding is { } landing &&
+                        Math.Abs((expiry - landing).TotalSeconds - PeriodicDamageRefreshPolicy.BattleLogDot(effect.StatusId).Seconds) <= 0.1 &&
+                        !(s.RemovedAtUtc <= tick.SeenAtUtc || s.PendingRemovalAtUtc <= tick.SeenAtUtc) &&
+                        (s.LastTickAtUtc is null || (tick.SeenAtUtc - s.LastTickAtUtc.Value).TotalSeconds >= MinimumTickSpacingSeconds));
+                    if (prior is null || candidates.Contains(prior))
+                    { RecordCandidate(tick, tracked, prior is null ? "NoMatchingPriorCountdown" : "PriorAlreadyEligible"); continue; }
+                    tracked = prior;
+                }
+                // Without a snapshot-based meter value the allocator would use
+                // a raw share that depends on which other DoTs were also missed.
+                if (!CanUseMeterEstimate(tracked.Application.Source, tracked.CompatibilityEstimate))
+                { RecordCandidate(tick, tracked, "NoUsableMeterEstimate"); continue; }
+            }
+            else if (tracked.AwaitingStatusConfirmation && tracked.PreviousBiteDuration > 0)
+            {
+                // A still-visible pre-refresh countdown must not activate the new cast.
+                if (expiry <= tracked.PreviousBiteExpiry.AddSeconds(NormalStatusExpiryGraceSeconds) ||
+                    tracked.PendingRemovalAtUtc >= expiry.AddSeconds(-tracked.PreviousBiteDuration) ||
+                    Math.Abs((expiry - tracked.Application.SeenAtUtc).TotalSeconds - tracked.PreviousBiteDuration) > NormalStatusExpiryGraceSeconds)
+                { RecordCandidate(tick, tracked, "RefreshCountdownMismatch"); continue; }
+            }
+            else if (!tracked.SlotReplacementOnly || tracked.RemovedAtUtc is not { } removed ||
+                removed >= tick.SeenAtUtc || tracked.Application.StatusSlot is null ||
+                tracked.Application.StatusSlot != effect.Slot ||
+                Math.Abs((expiry - tracked.NominalExpiresAtUtc).TotalSeconds) > NormalStatusExpiryGraceSeconds)
+            { RecordCandidate(tick, tracked, "ReplacementSlotOrExpiryMismatch"); continue; }
+
+            candidates.RemoveAll(prior =>
+            {
+                if (prior.Application.Source.EntityId != effect.SourceId ||
+                    (PeriodicDamageRefreshPolicy.GetExclusiveFamily(prior.Application.StatusId) ?? prior.Application.StatusId) != family) return false;
+                RecordCandidate(tick, prior, "SupersededByRecoveredSlot");
+                return true;
+            });
+            candidates.Add(tracked);
+            RecordCandidate(tick, tracked, "RecoveredFromSlot");
+        }
+    }
+
+    private bool TryRecoverBattleLogDot(TrackedStatus tracked, PeriodicDamageTick tick, PeriodicStatusObservation effect)
+    {
+        var cast = tracked.Application;
+        bool Reject(string reason) { RecordCandidate(tick, tracked, reason); return false; }
+        if (!tracked.AwaitingStatusConfirmation) return Reject("AlreadyConfirmed");
+        if (!cast.IsPeriodicDamage) return Reject("NotPeriodicCast");
+        if (!cast.HasSourceStatusSnapshot) return Reject("MissingCastSourceSnapshot");
+        if (cast.BaseDamageLowByte is null) return Reject("MissingBaseDamageByte");
+        if (cast.CriticalRateLowByte is null) return Reject("MissingCriticalRateByte");
+        if (!IsBattleLogDotCast(cast)) return Reject("NotMatchingActionAnnouncement");
+        if (tracked.RemovedAtUtc <= tick.SeenAtUtc) return Reject("RemovedBeforeTick");
+        // A prior cast's countdown must not transfer its ticks to a new snapshot.
+        var duration = PeriodicDamageRefreshPolicy.BattleLogDot(effect.StatusId).Seconds;
+        var landed = tick.SeenAtUtc.AddMilliseconds(Math.Round((effect.RemainingTime - duration) * 1000));
+        if (effect.RemainingTime > duration || landed < cast.SeenAtUtc ||
+            landed > cast.SeenAtUtc.AddSeconds(DotLandingWindowSeconds) ||
+            tracked.PendingRemovalAtUtc is { } removed && removed >= landed && removed <= tick.SeenAtUtc)
+            return Reject("CountdownOutsideLandingWindow");
+
+        if (tracked.BattleLogLanding is { } previous)
+            return Math.Abs((landed - previous).TotalSeconds) <= NormalStatusExpiryGraceSeconds || Reject("DifferentLandingCountdown");
+        var secondsSinceLanding = (tick.SeenAtUtc - landed).TotalSeconds;
+        if (secondsSinceLanding > BattleLogRecoverySeconds)
+            return Reject("OutsideBuffHistory");
+        if (!cast.HasTargetStatusSnapshot && !HasCorroboratingTargetBuffs(cast, landed, tick))
+            return Reject("UnconfirmedTargetBuffs");
+
+        // The notice identifies a target and effect. The cast and slot supply
+        // the owner. Leave simultaneous, indistinguishable casters unresolved.
+        var ambiguousNotice = false;
+        foreach (var notice in battleLogDots)
+        {
+            if (!MatchesBattleLogNotice(cast, notice))
+                continue;
+            if (statuses.Values.Concat(statusHistory).Any(other => other.Application.Source.EntityId != effect.SourceId &&
+                    other.Application.ActionId != 0 && MatchesBattleLogNotice(other.Application, notice)))
+            {
+                ambiguousNotice = true;
+                continue;
+            }
+
+            if (tracked.CompatibilityDirectHit is not { } original)
+                return Reject("MissingCastCalibration");
+            // Several targets of one attack can update the caster at the same
+            // timestamp. Keep the final sample from that frame.
+            var sample = tracked.DotCalibration?.Where(s => s.Time <= landed).OrderBy(s => s.Time).LastOrDefault() ??
+                new DotCalibrationSample(cast.SeenAtUtc, tracked.CompatibilityCalibration, (original.Samples, original.DirectHits));
+            // The countdown can start on the frame before the acknowledgement.
+            // Do not choose a value if a buff or calibration changed at that boundary.
+            var latest = landed.AddMilliseconds(100);
+            if (latest > tick.SeenAtUtc)
+                latest = tick.SeenAtUtc;
+            if (tracked.DotCalibration?.Any(s => s.Time > landed && s.Time <= latest &&
+                    (s.Calibration != sample.Calibration || s.DirectHits != sample.DirectHits)) == true)
+                return Reject("CalibrationChangedAtLanding");
+            if (secondsSinceLanding > PeriodicStatusRetentionSeconds)
+            {
+                var frame = confirmedBuffs.ApplyConfirmed(cast with { SeenAtUtc = landed });
+                var actorId = cast.SourceStatusActorId ?? cast.Source.EntityId;
+                var modifiers = statusTiming.ResolveSourceModifiers(actorId, frame.SourceStatuses, landed);
+                if (modifiers.Concat(statusTiming.Resolve(frame).TargetStatuses).Any(s =>
+                        s.RemainingTime > 0 && RaidBuffPolicy.HasUnknownStrength(s)))
+                    return Reject("UnknownHistoricalBuffStrength");
+            }
+            if (!HasStableLandingBuffs(cast, landed, latest)) return Reject("BuffsChangedAtLanding");
+            CaptureIndependentEstimate(tracked, recaptureCalibration: false,
+                compatibilityConfirmation: cast with { SeenAtUtc = landed }, historical: sample);
+            tracked.BattleLogLanding = landed;
+            RecordCandidate(tick, tracked, "MatchedBattleLogLanding");
+            return true;
+        }
+        return Reject(ambiguousNotice ? "AmbiguousBattleLogSource" : "NoMatchingBattleLogNotice");
+    }
+
+    private bool HasCorroboratingTargetBuffs(DamageStatusApplication cast, DateTime landed, PeriodicDamageTick tick)
+    {
+        if (tick.ObservedTargetStatuses is not { } observed)
             return false;
+
+        // A real confirmation uses the enemy's historical buffs at landing. When the
+        // cast had no enemy snapshot, require a second read to corroborate that history.
+        var observedBuffs = ActiveBuffs(observed);
+        return ActiveBuffs(TargetAt(landed)).SequenceEqual(observedBuffs) &&
+            ActiveBuffs(TargetAt(tick.SeenAtUtc)).SequenceEqual(observedBuffs);
+
+        IReadOnlyList<DamageStatusSnapshot> TargetAt(DateTime time)
+        {
+            var confirmed = confirmedBuffs.ApplyConfirmed(cast with { SeenAtUtc = time });
+            return statusTiming.Resolve(cast.Target.EntityId, confirmed.TargetStatuses, time);
         }
 
-        return status.LastTickAtUtc is null ||
-            (tick.SeenAtUtc - status.LastTickAtUtc.Value).TotalSeconds >= MinimumTickSpacingSeconds;
+        static (uint, uint, ushort)[] ActiveBuffs(IReadOnlyList<DamageStatusSnapshot> statuses) =>
+            statuses.Where(s => s.RemainingTime > 0 && DamageStatusCapturePolicy.IsRelevant(s.StatusId))
+                .Select(s => (s.StatusId, s.Source.EntityId, s.Parameter)).Order().ToArray();
+    }
+
+    private bool HasStableLandingBuffs(DamageStatusApplication cast, DateTime earliest, DateTime latest)
+    {
+        var first = confirmedBuffs.ApplyConfirmed(cast with { SeenAtUtc = earliest });
+        var last = confirmedBuffs.ApplyConfirmed(cast with { SeenAtUtc = latest });
+        var actor = cast.SourceStatusActorId ?? cast.Source.EntityId;
+        var firstModifiers = statusTiming.ResolveSourceModifiers(actor, first.SourceStatuses, earliest);
+        var lastModifiers = statusTiming.ResolveSourceModifiers(actor, last.SourceStatuses, latest);
+        first = statusTiming.Resolve(first);
+        last = statusTiming.Resolve(last);
+        return SameBuffs(firstModifiers, lastModifiers) && SameBuffs(first.SourceStatuses, last.SourceStatuses) &&
+            SameBuffs(first.TargetStatuses, last.TargetStatuses);
+
+        static bool SameBuffs(IReadOnlyList<DamageStatusSnapshot> a, IReadOnlyList<DamageStatusSnapshot> b)
+        {
+            // Duration itself advances with time. The damage and rate calculations
+            // distinguish active effects and effects with at least one second left.
+            static (uint, uint, ushort, bool?, byte?, bool) Key(DamageStatusSnapshot s) =>
+                (s.StatusId, s.Source.EntityId, s.Parameter, s.HasParameter, s.AppliedParameter, s.RemainingTime >= 1);
+            return a.Where(s => s.RemainingTime > 0).Select(Key).Order().SequenceEqual(
+                b.Where(s => s.RemainingTime > 0).Select(Key).Order());
+        }
     }
 
     private PeriodicAllocation[] Allocate(uint amount, IReadOnlyList<TrackedStatus> candidates)
@@ -745,7 +1241,8 @@ internal sealed class PeriodicDamageTracker
         }
 
         return new AllocationWeight(
-            Math.Round(EstimateTickWeight(status) ?? 0.0, MidpointRounding.AwayFromZero),
+            Math.Round(status.IndependentEstimate ?? EstimateTickWeight(status) ?? 0.0,
+                MidpointRounding.AwayFromZero),
             PeriodicAllocationBasis.PotencyEstimate);
     }
 
@@ -860,10 +1357,12 @@ internal sealed class PeriodicDamageTracker
                 EffectParameterByte = application.EffectParameterByte ?? existingApplication.EffectParameterByte,
                 SourceBaseRates = existingApplication.SourceBaseRates ?? application.SourceBaseRates,
                 SourceStatusActorId = existingApplication.SourceStatusActorId ?? application.SourceStatusActorId,
-                SourceStatuses = existingApplication.HasSourceStatusSnapshot || existingApplication.SourceStatuses.Count > 0
+                SourceStatuses = existingApplication.HasSourceStatusSnapshot || existingApplication.SourceStatuses.Count > 0 ||
+                    isStatusAcknowledgement && existingApplication.ObservationKind == DamageStatusObservationKind.Announcement
                     ? existingApplication.SourceStatuses
                     : application.SourceStatuses,
-                TargetStatuses = existingApplication.HasTargetStatusSnapshot || existingApplication.TargetStatuses.Count > 0
+                TargetStatuses = existingApplication.HasTargetStatusSnapshot || existingApplication.TargetStatuses.Count > 0 ||
+                    isStatusAcknowledgement && existingApplication.ObservationKind == DamageStatusObservationKind.Announcement
                     ? existingApplication.TargetStatuses
                     : application.TargetStatuses,
                 HasSourceStatusSnapshot = existingApplication.HasSourceStatusSnapshot ||
@@ -891,6 +1390,8 @@ internal sealed class PeriodicDamageTracker
                 RemovedAtUtc = existing.RemovedAtUtc is { } removed && removed < application.SeenAtUtc
                     ? removed : IsPendingActionApplication(application) ? existing.RemovedAtUtc : application.SeenAtUtc,
                 ActivatedAtUtc = existing.ActivatedAtUtc,
+                BattleLogLanding = existing.BattleLogLanding,
+                PendingRemovalAtUtc = existing.PendingRemovalAtUtc,
                 LastTickAtUtc = existing.LastTickAtUtc,
                 TickCount = existing.TickCount,
                 LateTickConsumed = existing.LateTickConsumed,
@@ -919,7 +1420,15 @@ internal sealed class PeriodicDamageTracker
             }
 
             learnedApplicationTicks.Remove(GetApplicationKey(existing));
+            if (isExplicitResnapshot && existing.ActivatedAtUtc is not null)
+            {
+                existing.PreviousBiteDuration = existing.Application.DurationSeconds;
+                existing.PreviousBiteExpiry = existing.NominalExpiresAtUtc;
+            }
             existing.ApplicationGeneration = ++nextApplicationGeneration;
+            existing.BattleLogLanding = null;
+            existing.DotCalibration = null;
+            existing.PendingRemovalAtUtc = null;
             existing.LastTickAtUtc = null;
             existing.TickCount = 0;
             existing.AwaitingStatusConfirmation = IsPendingActionApplication(application);
@@ -932,6 +1441,7 @@ internal sealed class PeriodicDamageTracker
         existing.NominalExpiresAtUtc = nominalExpiresAtUtc;
         existing.RetainUntilUtc = retainUntilUtc;
         existing.RemovedAtUtc = null;
+        existing.SlotReplacementOnly = false;
         existing.LateTickConsumed = false;
         RetireExclusiveApplications(existing);
     }
@@ -982,6 +1492,7 @@ internal sealed class PeriodicDamageTracker
     {
         var status = tracked?.Application;
         var statusId = status?.StatusId ?? tick.StatusId;
+        bool wildfire = tick.StatusId == 861;
         var statusName = status?.StatusName ??
             (!string.IsNullOrWhiteSpace(tick.StatusName) ? tick.StatusName : "Unattributed DoT");
         var statusIconId = status?.StatusIconId ?? tick.StatusIconId;
@@ -1015,6 +1526,8 @@ internal sealed class PeriodicDamageTracker
             MeterAmount = useEstimate ? estimate!.EstimatedDamage : meterAmount,
             PeriodicMeterUsesEstimate = useEstimate,
             SimulatedPeriodicAmount = tick.StatusId == 0 ? tracked?.IndependentEstimate : null,
+            SnapshotPeriodicPotency = tick.StatusId == 0 ? status?.PeriodicPotency : null,
+            SnapshotDamageLowByte = tick.StatusId == 0 ? status?.BaseDamageLowByte : null,
             PeriodicEstimateInputs = tick.StatusId == 0 ? tracked?.EstimateInputs : null,
             PeriodicCompatibilityEstimate = tick.StatusId == 0 ? tracked?.CompatibilityEstimate : null,
             PeriodicEstimateUnavailableReason = tick.StatusId != 0 ? "Observed source-specific tick" :
@@ -1034,11 +1547,22 @@ internal sealed class PeriodicDamageTracker
             CriticalRateLowByte = status?.CriticalRateLowByte,
             SourceBaseRates = status?.SourceBaseRates,
             SourceStatuses = status?.SourceStatuses ?? [],
-            TargetStatuses = status?.TargetStatuses ?? [],
-            HasSourceStatusSnapshot = status?.HasSourceStatusSnapshot ?? false,
+            WildfireApplicationDebuffs = wildfire && status?.Target.EntityId == tick.Target.EntityId
+                ? status.TargetStatuses.Where(s => s.StatusId == 0xF09 && s.RemainingTime > 0).ToArray() : null,
+            // A debuff can land after the cast. When recovery corroborated the enemy's
+            // buffs at landing, publish that frozen list without changing the original cast.
+            TargetStatuses = tick.StatusId == 0 && tracked is { BattleLogLanding: not null, AwaitingStatusConfirmation: true } &&
+                status is { HasTargetStatusSnapshot: false, TargetStatuses.Count: 0 }
+                    ? tracked.CompatibilityApplication.TargetStatuses
+                    : status?.TargetStatuses ?? [],
+            HasSourceStatusSnapshot = status?.HasSourceStatusSnapshot == true ||
+                tick.StatusId != 0 && status is { ActionId: > 0 } &&
+                status.Target.EntityId == status.Source.EntityId,
             HasTargetStatusSnapshot = status?.HasTargetStatusSnapshot ?? false,
             PeriodicAllocationBasis = allocationBasis,
             PeriodicCandidateCount = candidateCount,
+            RecoveredFromTargetStatus = tick.StatusId == 0 && tracked is not null &&
+                (tracked.AwaitingStatusConfirmation || tracked.SlotReplacementOnly && tracked.RemovedAtUtc <= tick.SeenAtUtc),
             PeriodicAllocationWeight = allocationWeight,
             PeriodicCombinedAmount = tick.Amount,
         };
@@ -1070,7 +1594,7 @@ internal sealed class PeriodicDamageTracker
     }
 
     private void CaptureIndependentEstimate(TrackedStatus status, bool recaptureCalibration = true,
-        DamageStatusApplication? compatibilityConfirmation = null)
+        DamageStatusApplication? compatibilityConfirmation = null, DotCalibrationSample? historical = null)
     {
         if (recaptureCalibration)
         {
@@ -1088,12 +1612,14 @@ internal sealed class PeriodicDamageTracker
                 })
                 : status.Application;
             status.CompatibilityDirectHit = directHitCompatibility.Capture(statusTiming.Resolve(status.CompatibilityApplication),
-                status.CompatibilityApplication.SeenAtUtc);
+                status.CompatibilityApplication.SeenAtUtc, historical?.DirectHits);
             // Freeze source damage modifiers at application; crit/DH keep their own timing rules.
             status.CompatibilitySourceDamageStatuses = statusTiming.ResolveSourceModifiers(
                 status.CompatibilityApplication.SourceStatusActorId ?? status.CompatibilityApplication.Source.EntityId,
                 status.CompatibilityApplication.SourceStatuses, status.CompatibilityApplication.SeenAtUtc);
-            status.CompatibilityCalibration = GetCompatibilityCalibration(status.Application.Source);
+            status.CompatibilitySourceDamageStatuses = ResolveDragonPeriodicModifier(status.CompatibilityApplication,
+                status.CompatibilitySourceDamageStatuses);
+            status.CompatibilityCalibration = historical?.Calibration ?? GetCompatibilityCalibration(status.Application.Source);
         }
 
         // Enrich packet metadata without substituting samples from after application.
@@ -1109,8 +1635,7 @@ internal sealed class PeriodicDamageTracker
             compatibility: true, sourceDamageStatuses: status.CompatibilitySourceDamageStatuses);
         status.CompatibilityEstimate = compatibilityInputs is { } inputs && status.CompatibilityDirectHit is { } directHit
             ? new PeriodicCompatibilityEstimate(directHit,
-                inputs.BaseDamage * (1 + (inputs.CriticalMultiplier - 1) * inputs.CriticalRate) *
-                (1 + 0.25 * directHit.Factor))
+                Calculations.Damage.ExpectedTick(inputs.BaseDamage, inputs.CriticalMultiplier, inputs.CriticalRate, directHit.Factor))
             {
                 Inputs = inputs,
                 CalibrationProfileVersion = PeriodicCalibrationPotencyPolicy.Version,
@@ -1164,6 +1689,29 @@ internal sealed class PeriodicDamageTracker
         }
         // Invalid samples still age the diagnostic rolling history and warm-up index.
         samples.Add(double.IsFinite(sample) && sample > 0 ? sample : 0);
+        Evidence?.Record("DamagePotencyCalibration", damageEvent.SeenAtUtc, new
+        {
+            damageEvent.EventId,
+            SourceId = damageEvent.Source.EntityId,
+            TargetId = damageEvent.Target.EntityId,
+            damageEvent.ActionId,
+            damageEvent.PacketSequence,
+            damageEvent.ActionSequence,
+            damageEvent.TargetIndex,
+            damageEvent.EffectIndex,
+            damageEvent.Amount,
+            damageEvent.Critical,
+            damageEvent.DirectHit,
+            damageEvent.Blocked,
+            damageEvent.Parried,
+            Potency = potency,
+            DamageMultiplier = multiplier,
+            CriticalCalibrationRate = compatibilityCriticalSamples.GetValueOrDefault(sourceKey)?.CalibrationRate,
+            Sample = sample,
+            IndexAfter = samples.HistoryIndex,
+            samples.PositiveCount,
+            TimedSourceBuffs = PeriodicEvidenceWatcher.Buffs(timedSourceStatuses),
+        });
     }
 
     private CalibrationSnapshot GetCompatibilityCalibration(DamageActorIdentity source)
@@ -1256,7 +1804,7 @@ internal sealed class PeriodicDamageTracker
             : Math.Clamp(baseRates.Critical + criticalBuffRate, 0.0, 1.0);
         var criticalRate = ResolveCriticalRate(
             application.CriticalRateLowByte,
-            expectedCriticalRate);
+            expectedCriticalRate, compatibility);
         var directHitRate = Math.Clamp(baseRates.DirectHit + directHitBuffRate, 0.0, 1.0);
         var criticalMultiplier = compatibility
             ? Math.Max(1.4, 1.35 + criticalRate - criticalBuffRate)
@@ -1308,14 +1856,15 @@ internal sealed class PeriodicDamageTracker
     private static bool HasUnknownDamageModifier(IReadOnlyList<DamageStatusSnapshot> statuses) =>
         statuses.Any(status => status.RemainingTime > 0 && PersonalDamageModifierPolicy.HasUnknownStrength(status));
 
-    private static double ResolveCriticalRate(byte? lowByte, double expectedRate)
+    private static double ResolveCriticalRate(byte? lowByte, double expectedRate, bool compatibility)
     {
         if (lowByte is null)
         {
             return expectedRate;
         }
 
-        return DamageBaseRatePolicy.ResolveCriticalLowByte(lowByte.Value, expectedRate);
+        return compatibility ? DamageBaseRatePolicy.ResolveCompatibilityCriticalRate(lowByte.Value, expectedRate)
+            : DamageBaseRatePolicy.ResolveCriticalLowByte(lowByte.Value, expectedRate);
     }
 
     private static double GetCriticalMultiplier(double baseCriticalRate)
@@ -1390,11 +1939,17 @@ internal sealed class PeriodicDamageTracker
         }
     }
 
+    internal static double NormalizeIndependentTick(ParsedDamageEvent entry) => entry.Amount / GetCalibrationMultiplier(entry);
+
+    internal static double GetCalibrationMultiplier(ParsedDamageEvent entry) => GetDamageMultiplier(
+        GetApplicableEffects(entry.SourceStatuses, entry.TargetStatuses, entry.AttributedSource ?? entry.Source,
+            entry.ActionCategoryId, entry.DamageType, entry.ElementType));
+
     private static double GetDamageMultiplier(IReadOnlyList<RaidBuffEffect> effects)
     {
         var multiplier = effects
             .Where(effect => effect.Kind == RaidBuffEffectKind.DamageMultiplier)
-            .Aggregate(1.0, (total, effect) => total * (1.0 + effect.Amount));
+            .Aggregate(1.0, (total, effect) => total * (100.0 + 100.0 * effect.Amount) / 100.0);
         return Math.Max(0.0, multiplier);
     }
 
@@ -1434,6 +1989,7 @@ internal sealed class PeriodicDamageTracker
                          entry.Value.LateTickConsumed &&
                          entry.Value.NominalExpiresAtUtc.AddSeconds(NormalStatusExpiryGraceSeconds) < now ||
                          entry.Value.RemovedAtUtc is { } removedAtUtc &&
+                         !(entry.Value.SlotReplacementOnly && entry.Value.Application.ActionId == PeriodicDamageRefreshPolicy.IronJawsActionId) &&
                          removedAtUtc.AddSeconds(PeriodicStatusRetentionSeconds) < now)
                      .Select(entry => entry.Key)
                      .ToList())
@@ -1551,6 +2107,12 @@ internal sealed class PeriodicDamageTracker
         public int TickCount { get; set; }
 
         public DateTime? RemovedAtUtc { get; set; }
+        public bool SlotReplacementOnly { get; set; }
+        public DateTime? PendingRemovalAtUtc { get; set; }
+        public float PreviousBiteDuration { get; set; }
+        public DateTime? BattleLogLanding { get; set; }
+        public List<DotCalibrationSample>? DotCalibration { get; set; }
+        public DateTime PreviousBiteExpiry { get; set; }
 
         public bool LateTickConsumed { get; set; }
 
@@ -1576,6 +2138,8 @@ internal sealed class PeriodicDamageTracker
 
         public IReadOnlyList<DamageStatusSnapshot> CompatibilitySourceDamageStatuses { get; set; } = application.SourceStatuses;
     }
+
+    private sealed record DotCalibrationSample(DateTime Time, CalibrationSnapshot Calibration, (int Count, int Hits) DirectHits);
 
     private sealed record CalibrationSnapshot(double? DamagePerPotency, BaseRates BaseRates,
         int PotencySamples = 0, int CriticalSamples = 0, int DirectHitSamples = 0, bool UsedKnownAttributes = false,
@@ -1629,6 +2193,9 @@ internal sealed class PeriodicDamageTracker
         private readonly double[] values = new double[MaximumPotencySamples];
 
         public int HistoryIndex { get; private set; }
+
+        // The remaining ring slots are zero-initialized. Copy at capture time for the writer thread.
+        public double[] CopyEvidenceValues() => values[..(Array.FindLastIndex(values, value => value != 0) + 1)];
 
         public int PositiveCount => values.Count(value => value > 0);
 

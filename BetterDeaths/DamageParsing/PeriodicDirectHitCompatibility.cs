@@ -9,44 +9,100 @@ internal sealed class PeriodicDirectHitCompatibility
 {
     private readonly Dictionary<uint, Samples> histories = [];
 
-    public static bool IsRelevantStatus(uint statusId) => statusId == 0x84D;
-
-    public void Observe(ParsedDamageEvent damageEvent, IReadOnlyList<DamageStatusSnapshot>? timedBuffs = null)
+    internal void RecordHistory(PeriodicEvidenceWatcher watcher, DateTime at)
     {
-        var source = damageEvent.Source;
-        if (damageEvent.IsPeriodic || damageEvent.Outcome != DamageEventOutcome.Damage ||
-            (!source.IsPlayer && !source.IsPet) || source.EntityId == 0 ||
-            damageEvent.IsSourceEntry || damageEvent.Target.IsPlayer || damageEvent.Target.IsPartyMember)
-        {
-            return;
-        }
-
-        var samples = GetSamples(source, damageEvent.SourceBaseRates);
-        if (RaidBuffPolicy.IsGuaranteedDirectHit(damageEvent) ||
-            BuffRate(source, timedBuffs ?? damageEvent.SourceStatuses, 0) > 0)
-        {
-            return;
-        }
-
-        // Raw-source history intentionally includes damage attributed elsewhere,
-        // such as limit breaks. It must never replace the owner's real hit rate.
-        samples.Count++;
-        samples.DirectHits += damageEvent.DirectHit ? 1 : 0;
+        foreach (var (id, history) in histories)
+            watcher.Record("DirectHitHistoryAtStart", at, new
+            {
+                SourceId = id,
+                history.Identity.ClassJobId,
+                history.Identity.Level,
+                history.Attributes,
+                history.Count,
+                history.DirectHits,
+            });
     }
 
-    public void ObserveContext(DamageActorIdentity source, DamageBaseRateSnapshot? attributes)
+    public static bool IsRelevantStatus(uint statusId) => statusId == 0x84D;
+
+    public void Observe(ParsedDamageEvent damageEvent, IReadOnlyList<DamageStatusSnapshot>? timedBuffs = null,
+        PeriodicEvidenceWatcher? evidence = null)
+    {
+        var source = damageEvent.Source;
+        if (damageEvent.IsPeriodic || (!source.IsPlayer && !source.IsPet) || source.EntityId == 0)
+        {
+            return;
+        }
+
+        var statuses = timedBuffs ?? damageEvent.SourceStatuses;
+        if (damageEvent.Outcome != DamageEventOutcome.Damage || damageEvent.IsSourceEntry)
+        {
+            if (evidence is not null)
+            {
+                var counts = GetCounts(source.EntityId);
+                var reason = damageEvent.IsSourceEntry ? "SourceEntry" : "NonDamageOutcome";
+                Trace(evidence, damageEvent, statuses, counts, counts, reason);
+            }
+            return;
+        }
+
+        var samples = GetSamples(source, damageEvent.SourceBaseRates, evidence, damageEvent.SeenAtUtc);
+        var before = (samples.Count, samples.DirectHits);
+        var guaranteed = RaidBuffPolicy.IsGuaranteedDirectHit(damageEvent);
+        var buffed = !guaranteed && BuffRate(source, statuses, 0) > 0;
+        // Friendly targets and limit breaks also supply caster observations.
+        // Outgoing damage and the owner's personal hit statistics have separate eligibility.
+        if (!guaranteed && !buffed)
+        {
+            samples.Count++;
+            samples.DirectHits += damageEvent.DirectHit ? 1 : 0;
+        }
+        if (evidence is not null)
+            Trace(evidence, damageEvent, statuses, before, (samples.Count, samples.DirectHits),
+                guaranteed ? "Guaranteed" : buffed ? "Buffed" : "Counted");
+    }
+
+    private static void Trace(PeriodicEvidenceWatcher evidence, ParsedDamageEvent e, IReadOnlyList<DamageStatusSnapshot> timedStatuses,
+        (int Count, int Hits) before, (int Count, int Hits) after, string decision) =>
+        evidence.Record("DirectHitCalibration", e.SeenAtUtc, new
+        {
+            e.EventId,
+            e.PacketSequence,
+            e.ActionSequence,
+            SourceId = e.Source.EntityId,
+            TargetId = e.Target.EntityId,
+            PacketTargetId = e.PacketTarget?.EntityId,
+            e.ActionId,
+            e.TargetIndex,
+            e.EffectIndex,
+            e.Outcome,
+            e.DirectHit,
+            e.Critical,
+            e.IsSourceEntry,
+            Decision = decision,
+            BeforeCount = before.Count,
+            BeforeHits = before.Hits,
+            AfterCount = after.Count,
+            AfterHits = after.Hits,
+            TimedStatuses = PeriodicEvidenceWatcher.Buffs(timedStatuses),
+        });
+
+    public void ObserveContext(DamageActorIdentity source, DamageBaseRateSnapshot? attributes,
+        PeriodicEvidenceWatcher? evidence = null, DateTime seenAtUtc = default)
     {
         if (source.EntityId != 0 && (source.IsPlayer || source.IsPet || source.IsPartyMember))
         {
-            GetSamples(source, attributes);
+            GetSamples(source, attributes, evidence, seenAtUtc);
         }
     }
 
-    public PeriodicDirectHitSnapshot Capture(DamageStatusApplication application, DateTime seenAtUtc)
+    public (int Count, int Hits) GetCounts(uint sourceId) =>
+        histories.TryGetValue(sourceId, out var samples) ? (samples.Count, samples.DirectHits) : (0, 0);
+
+    public PeriodicDirectHitSnapshot Capture(DamageStatusApplication application, DateTime seenAtUtc,
+        (int Count, int Hits)? historicalCounts = null)
     {
-        histories.TryGetValue(application.Source.EntityId, out var samples);
-        var count = samples?.Count ?? 0;
-        var hits = samples?.DirectHits ?? 0;
+        var (count, hits) = historicalCounts ?? GetCounts(application.Source.EntityId);
         var buffs = BuffRate(application.Source, application.SourceStatuses,
             Math.Max(0, (seenAtUtc - application.SeenAtUtc).TotalSeconds));
         var factor = count > 10 ? Math.Min(1, 1.25 * hits / count + buffs) : 0.05;
@@ -55,7 +111,8 @@ internal sealed class PeriodicDirectHitCompatibility
 
     public void Clear() => histories.Clear();
 
-    private Samples GetSamples(DamageActorIdentity source, DamageBaseRateSnapshot? attributes)
+    private Samples GetSamples(DamageActorIdentity source, DamageBaseRateSnapshot? attributes,
+        PeriodicEvidenceWatcher? evidence, DateTime seenAtUtc)
     {
         histories.TryGetValue(source.EntityId, out var samples);
         if (samples is null ||
@@ -63,6 +120,18 @@ internal sealed class PeriodicDirectHitCompatibility
             source.Level != 0 && samples.Identity.Level != 0 && source.Level != samples.Identity.Level ||
             attributes is not null && samples.Attributes is not null && attributes != samples.Attributes)
         {
+            evidence?.Record("DirectHitCalibrationStart", seenAtUtc, new
+            {
+                SourceId = source.EntityId,
+                source.ClassJobId,
+                source.Level,
+                Attributes = attributes,
+                PreviousJob = samples?.Identity.ClassJobId,
+                PreviousLevel = samples?.Identity.Level,
+                PreviousAttributes = samples?.Attributes,
+                PreviousCount = samples?.Count,
+                PreviousHits = samples?.DirectHits,
+            });
             samples = new Samples { Identity = source };
             histories[source.EntityId] = samples;
         }

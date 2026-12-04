@@ -83,7 +83,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private const string RecordedPullDetailMigrationTempSuffix = ".migration.tmp";
     private const int RecordedPullHistorySchemaVersion = 3;
     private const int RecordedPullIndexSchemaVersion = 7;
-    private const int CurrentConfigurationVersion = 6;
+    private const int CurrentConfigurationVersion = 7;
     internal const int PullGroupColorPaletteSize = 8;
     private static readonly TimeSpan RecentPullGroupRestoreWindow = TimeSpan.FromHours(3);
     private const int RecordedPullHistoryRollingBackupCount = 5;
@@ -515,6 +515,7 @@ public sealed partial class Plugin : IDalamudPlugin
 
     private Hook<ActionEffectHandler.Delegates.Receive>? actionEffectHook;
     private Hook<ProcessPacketEffectResultDelegate>? effectResultHook;
+    private Hook<ProcessPacketEffectResultDelegate>? basicEffectResultHook;
     private Hook<ProcessPacketActorControlDelegate>? actorControlHook;
     private Hook<ContentDirector.Delegates.ApplyMapEffect>? mapEffectHook;
     private DateTime? pullStartedAtUtc;
@@ -683,10 +684,18 @@ public sealed partial class Plugin : IDalamudPlugin
         });
         if (!foodCheckCommandRegistered)
             Log.Warning("Better Deaths could not register /foodcheck because another command handler already uses it.");
-        actionEffectHook = GameInteropProvider.HookFromAddress<ActionEffectHandler.Delegates.Receive>(
-            ActionEffectHandler.MemberFunctionPointers.Receive,
-            OnReceiveActionEffect);
-        actionEffectHook.Enable();
+        try
+        {
+            actionEffectHook = GameInteropProvider.HookFromAddress<ActionEffectHandler.Delegates.Receive>(
+                ActionEffectHandler.MemberFunctionPointers.Receive,
+                OnReceiveActionEffect);
+            actionEffectHook.Enable();
+        }
+        catch (Exception ex)
+        {
+            RecordCaptureStartup(false, ex);
+            throw;
+        }
         TryInitializeServerFrameTiming();
         TryInitializeStatusTiming();
         TryInitializeTemperaStatusLists();
@@ -719,6 +728,17 @@ public sealed partial class Plugin : IDalamudPlugin
             effectResultHookEnabled = false;
             effectResultHook = null;
             Log.Warning(ex, "Better Deaths EffectResult debug hook could not be enabled.");
+        }
+
+        try
+        {
+            basicEffectResultHook = GameInteropProvider.HookFromSignature<ProcessPacketEffectResultDelegate>(
+                "40 53 41 54 41 55 48 83 EC 40 83 3D ?? ?? ?? ?? ??", OnBasicEffectResult);
+            basicEffectResultHook.Enable();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Basic EffectResult capture unavailable. Using observed damage for raid attribution.");
         }
 
         try
@@ -756,6 +776,8 @@ public sealed partial class Plugin : IDalamudPlugin
         BeginPuniRepositoryMigration();
         InitializeInstalledUpdateNotice(savedConfiguration is not null);
         InitializePartyFoodStatusPolling();
+        ConfigurePeriodicEvidence(Configuration.PeriodicEvidenceEnabled);
+        RecordCaptureStartup(true);
     }
 
     public void Dispose()
@@ -765,6 +787,7 @@ public sealed partial class Plugin : IDalamudPlugin
         DisposeInstalledUpdateNotice();
         CaptureCurrentPullSnapshot("Plugin unloaded");
         EndDamageEncounter(DateTime.UtcNow, "Plugin unloaded");
+        ConfigurePeriodicEvidence(false);
         damageEncounterWork.Drain();
         PublishCompletedDamageEncounters();
         damageEncounterWork.Dispose();
@@ -816,7 +839,9 @@ public sealed partial class Plugin : IDalamudPlugin
         statusTimingSetHook?.Dispose();
         statusTimingRemoveHook?.Dispose();
         serverFrameHook?.Dispose();
+        zoneReadHook?.Dispose();
         packetTimingDispatchHook?.Dispose();
+        basicEffectResultHook?.Dispose();
         effectResultHook?.Dispose();
         temperaStatusListHook?.Dispose();
         temperaDoubleStatusListHook?.Dispose();
@@ -885,6 +910,7 @@ public sealed partial class Plugin : IDalamudPlugin
         try
         {
             var now = DateTime.UtcNow;
+            ObserveEvidenceParty(now);
             if (Configuration.ShowGcdTimeline || Configuration.ShowGcdHistoryStrip)
             {
                 try { UpdateGcdTimeline(); }
@@ -1104,9 +1130,11 @@ public sealed partial class Plugin : IDalamudPlugin
 
             var maxHp = battleChara.MaxHp;
             var statuses = new List<RawStatusSnapshot>();
-            for (var index = 0; index < battleChara.StatusList.Length; index++)
+            var statusList = battleChara.StatusList;
+            var slotCount = statusList.Length;
+            for (var index = 0; index < slotCount; index++)
             {
-                var status = battleChara.StatusList[index];
+                var status = statusList[index];
                 if (status is null || status.StatusId == 0 ||
                     relevantDamageStatusesOnly &&
                     !DamageStatusCapturePolicy.IsRelevant(status.StatusId))
@@ -1126,7 +1154,8 @@ public sealed partial class Plugin : IDalamudPlugin
                 battleChara.CurrentHp,
                 CalculateShieldHp(battleChara, maxHp),
                 maxHp,
-                statuses);
+                statuses)
+            { StatusSlotCount = slotCount };
         }
         catch (Exception ex)
         {

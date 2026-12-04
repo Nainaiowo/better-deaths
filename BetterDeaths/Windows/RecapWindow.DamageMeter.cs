@@ -11,8 +11,6 @@ using System.Numerics;
 public sealed partial class RecapWindow
 {
     private const string DamageMeterColumnDragPayload = "BETTER_DEATHS_METER_COLUMN";
-    private static readonly DamageMeterColumn[] AvailableDamageMeterColumns = Enum.GetValues<DamageMeterColumn>()
-        .Where(column => column is not (DamageMeterColumn.JobIcon or DamageMeterColumn.EncounterDamagePerSecond)).ToArray();
     private readonly HashSet<string> expandedDamageMeterSources = new(StringComparer.Ordinal);
     private DamageMeterColumn? draggingDamageMeterColumn;
     private long selectedDamageEncounterNumber;
@@ -188,7 +186,7 @@ public sealed partial class RecapWindow
         ImGui.Dummy(new Vector2(1.0f, 8.0f));
         ImGui.TextColored(ModernMutedTextColor, "Available columns");
         rowWidth = 0.0f;
-        foreach (var column in AvailableDamageMeterColumns.Where(column => !columns.Contains(column)))
+        foreach (var column in DamageMeterColumnPolicy.AvailableColumns.Where(column => !columns.Contains(column)))
         {
             var tileWidth = GetDamageMeterColumnTileWidth(column);
             if (rowWidth > 0.0f && rowWidth + spacing + tileWidth <= availableWidth)
@@ -211,7 +209,7 @@ public sealed partial class RecapWindow
             rowWidth += tileWidth;
         }
 
-        if (AvailableDamageMeterColumns.Where(DamageMeterColumnPolicy.IsEnabled).All(columns.Contains))
+        if (DamageMeterColumnPolicy.AvailableColumns.All(columns.Contains))
         {
             ImGui.TextDisabled("All available columns are active.");
         }
@@ -227,14 +225,11 @@ public sealed partial class RecapWindow
 
     private unsafe bool DrawDamageMeterColumnTile(DamageMeterColumn column, bool isActiveColumn, bool canRemove)
     {
-        var enabled = DamageMeterColumnPolicy.IsEnabled(column);
         var label = GetDamageMeterColumnLabel(column);
         var size = new Vector2(GetDamageMeterColumnTileWidth(column), ImGui.GetFrameHeight() + 6.0f);
         var start = ImGui.GetCursorScreenPos();
-        ImGui.BeginDisabled(!enabled);
         var clicked = ImGui.InvisibleButton($"##DamageMeterColumn{(isActiveColumn ? "Active" : "Available")}{column}", size);
         var hovered = ImGui.IsItemHovered();
-        var disabledHovered = !enabled && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled);
         var pressed = ImGui.IsItemActive();
         var end = start + size;
         var closeSize = size.Y;
@@ -281,7 +276,7 @@ public sealed partial class RecapWindow
             grip);
         drawList.AddText(
             new Vector2(start.X + 9.0f + gripSize.X + 8.0f, centerY - (textSize.Y * 0.5f)),
-            ImGui.GetColorU32(enabled ? ModernTextColor : ModernMutedTextColor),
+            ImGui.GetColorU32(ModernTextColor),
             label);
         drawList.AddText(
             iconFont,
@@ -304,7 +299,7 @@ public sealed partial class RecapWindow
             SetThemedTooltip("At least one column must remain.");
         }
 
-        if (enabled && ImGui.BeginDragDropSource())
+        if (ImGui.BeginDragDropSource())
         {
             draggingDamageMeterColumn = column;
             var value = (int)column;
@@ -313,19 +308,13 @@ public sealed partial class RecapWindow
             ImGui.EndDragDropSource();
         }
 
-        if (enabled && isActiveColumn && ImGui.BeginDragDropTarget())
+        if (isActiveColumn && ImGui.BeginDragDropTarget())
         {
             AcceptDamageMeterColumnDrop(column, mouse.X >= start.X + size.X * .5f, start, size);
             ImGui.EndDragDropTarget();
         }
 
-        ImGui.EndDisabled();
-        if (disabledHovered)
-        {
-            SetThemedTooltip($"{label} is temporarily unavailable.");
-        }
-
-        return enabled && clicked && (!isActiveColumn || closeHovered && canRemove);
+        return clicked && (!isActiveColumn || closeHovered && canRemove);
     }
 
     private void DrawDamageMeterColumnAppendTarget(float rowWidth, float availableWidth)
@@ -407,8 +396,6 @@ public sealed partial class RecapWindow
             DamageMeterColumn.DamagePerSecond => "DPS",
             DamageMeterColumn.EncounterDamagePerSecond => "EncDPS",
             DamageMeterColumn.RaidDamagePerSecond => "rDPS",
-            DamageMeterColumn.NeutralDamagePerSecond => "nDPS",
-            DamageMeterColumn.AdjustedDamagePerSecond => "aDPS",
             DamageMeterColumn.CriticalHitPercent => "Critical hit %",
             DamageMeterColumn.DirectHitPercent => "Direct hit %",
             DamageMeterColumn.CriticalDirectHitPercent => "Critical + direct %",
@@ -927,14 +914,6 @@ public sealed partial class RecapWindow
                 DrawCenteredText(text, textColor);
                 DrawRaidDamageTooltip(source);
                 break;
-            case DamageMeterColumn.NeutralDamagePerSecond:
-                DrawCenteredText(text, textColor);
-                DrawNeutralDamageTooltip(source);
-                break;
-            case DamageMeterColumn.AdjustedDamagePerSecond:
-                DrawCenteredText(text, textColor);
-                DrawAdjustedDamageTooltip(source);
-                break;
             case DamageMeterColumn.CriticalHitPercent:
                 DrawDamageMeterHitPercent(source.CriticalHits, directDamageHits, "critical hits", textColor);
                 break;
@@ -974,13 +953,11 @@ public sealed partial class RecapWindow
                 DrawDamageMeterName(iconId, iconSize, text, action.ActionName, muted);
                 break;
             case DamageMeterColumn.RaidDamagePerSecond:
-            case DamageMeterColumn.NeutralDamagePerSecond:
-            case DamageMeterColumn.AdjustedDamagePerSecond:
                 DrawCenteredText("-", muted);
                 if (ImGui.IsItemHovered())
                 {
                     SetThemedTooltip(
-                        "Adjusted DPS metrics are shown on player rows because their buff adjustments apply to the player's total damage.");
+                        "rDPS is shown on player rows because raid buff credit applies to the player's total damage.");
                 }
 
                 break;
@@ -1023,10 +1000,6 @@ public sealed partial class RecapWindow
                 FormatDamageMeterValue(snapshot.DurationSeconds > 0.0 ? damage / snapshot.DurationSeconds : 0.0),
             DamageMeterColumn.RaidDamagePerSecond => FormatDamageMeterValue(snapshot.DurationSeconds > 0.0
                 ? source.RaidAdjustedDamage / snapshot.DurationSeconds : 0.0),
-            DamageMeterColumn.NeutralDamagePerSecond => FormatDamageMeterValue(snapshot.DurationSeconds > 0.0
-                ? source.NeutralDamage / snapshot.DurationSeconds : 0.0),
-            DamageMeterColumn.AdjustedDamagePerSecond => FormatDamageMeterValue(snapshot.DurationSeconds > 0.0
-                ? source.AdjustedDamage / snapshot.DurationSeconds : 0.0),
             DamageMeterColumn.CriticalHitPercent => FormatDamageMeterPercent(source.CriticalHits, hits),
             DamageMeterColumn.DirectHitPercent => FormatDamageMeterPercent(source.DirectHits, hits),
             DamageMeterColumn.CriticalDirectHitPercent => FormatDamageMeterPercent(source.CriticalDirectHits, hits),
@@ -1185,30 +1158,6 @@ public sealed partial class RecapWindow
             "Raid-contributing DPS moves damage gained from another player's raid buffs back to the player who provided them.\n" +
             $"Received from others: {FormatDamageMeterNumber(source.ExternalBuffDamageReceived)} damage\n" +
             $"Given through buffs: {FormatDamageMeterNumber(source.RaidBuffDamageGiven)} damage");
-    }
-
-    private static void DrawNeutralDamageTooltip(DamageSourceSummary source)
-    {
-        if (!ImGui.IsItemHovered())
-        {
-            return;
-        }
-
-        SetThemedTooltip(
-            "Neutral DPS removes damage gained from every external damage, critical-hit, and direct-hit buff.\n" +
-            $"Removed from external buffs: {FormatDamageMeterNumber(source.ExternalBuffDamageReceived)} damage");
-    }
-
-    private static void DrawAdjustedDamageTooltip(DamageSourceSummary source)
-    {
-        if (!ImGui.IsItemHovered())
-        {
-            return;
-        }
-
-        SetThemedTooltip(
-            "Adjusted DPS removes only damage gained from single-target padding buffs.\n" +
-            $"Removed from single-target buffs: {FormatDamageMeterNumber(source.SingleTargetBuffDamageReceived)} damage");
     }
 
     private static string GetDamageMeterSourceKey(DamageActorIdentity source)

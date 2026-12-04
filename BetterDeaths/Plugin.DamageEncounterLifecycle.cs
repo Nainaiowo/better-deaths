@@ -60,7 +60,7 @@ public sealed partial class Plugin
         }
 
         damageParsingModule.SetCombatActive(
-            IsDutyCaptureActive() && !IsPvPCaptureBlocked() && IsEffectiveInCombat(), nowUtc);
+            IsDutyCaptureActive() && !IsPvPCaptureBlocked() && IsEffectiveInCombat(), nowUtc, currentTerritoryId);
     }
 
     private void UpdateOverworldDamageEncounter(DateTime nowUtc, bool participantInCombat)

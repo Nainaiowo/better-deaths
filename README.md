@@ -58,6 +58,12 @@ Open `/bd` and select **HUD > Party Cooldowns**. Check **Show party cooldowns** 
 
 Teammate timers depend on captured uses and level-aware recharge rules. Abilities with unhandled proc reductions or resets remain greyed out with an explanation. Routine shared-GCD attacks, resource-only spenders, and consumed follow-ups are not separate cooldown choices. The overlay follows the native party list, not separate alliance-party panels, and does not change What-if or damage capture.
 
+## HUD: GCD Timeline and GCD History
+
+Open `/bd` and choose **HUD > GCD Timeline** to preview both views. Use `/gcdt` for a moving timeline of your casts and weaves: a thin red line marks only the time a weave held up your next queued GCD. A gold band marks raid buff windows.
+
+Use `/gcdh` for a strip of recent actions, newest on the right. It stays put while you are idle. A gold strip above an icon marks an action used under a raid buff or against an enemy with a tracked raid debuff. Both views are optional and can be used together. See the [GCD Timeline and History guide](https://nainaiowo.github.io/better-deaths/help/gcd.html#gcd-timeline) for examples and layout settings.
+
 ## HUD: Food Check
 
 Open `/bd` and select **HUD > Food Check** to enable the optional Well Fed marker. Choose a warning threshold, hide healthy markers if you only want alerts, and set the food icon's size and X/Y offsets independently. You can also tint party plates with a status color adjustable from 4-40% strength, 20-100% height, and a vertical offset. The preview shows healthy, expiring, missing, and unavailable states. By default, live status updates once per second only while out of combat inside an instance. Enable **Show outside instances** to include overworld areas; it still checks only out of combat. The marker's side and starting slot follow Party Cooldowns layout.

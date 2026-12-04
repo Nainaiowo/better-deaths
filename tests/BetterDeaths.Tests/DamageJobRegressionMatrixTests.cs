@@ -76,7 +76,6 @@ public sealed class DamageJobRegressionMatrixTests
 
     public static TheoryData<string, uint> UnconditionalGuaranteedCriticalMatrix => new()
     {
-        { "NIN Assassinate", 0x08C6 },
         { "SAM Midare Setsugekka", 0x1D3F },
         { "WAR Inner Chaos", 0x4051 },
         { "WAR Chaotic Cyclone", 0x404F },
@@ -110,7 +109,6 @@ public sealed class DamageJobRegressionMatrixTests
 
     public static TheoryData<string, uint> UnconditionalGuaranteedDirectHitMatrix => new()
     {
-        { "NIN Assassinate", 0x08C6 },
         { "WAR Inner Chaos", 0x4051 },
         { "WAR Chaotic Cyclone", 0x404F },
         { "WAR Primal Rend", 0x6499 },
@@ -431,6 +429,41 @@ public sealed class DamageJobRegressionMatrixTests
             CanCalibratePotency = true,
             HasSourceStatusSnapshot = true,
         };
+    }
+
+    [Fact]
+    public void QueenUsesPetSlotsAndOnlyTheOwnersTwoTimedPartyBuffs()
+    {
+        var owner = Player(0x1001, 31);
+        var dragoon = Player(0x1002, 22);
+        var summoner = Player(0x1003, 27);
+        var trackers = new PeriodicDamageTracker();
+        var buffs = new RaidBuffTracker();
+        var pet = new DamageActorIdentity(0x40001234, "Queen", owner.EntityId, owner.Name, false, 0) { IsPet = true };
+        trackers.ObserveStatusTiming(new(pet.EntityId, 0, new(786, dragoon, 0, 6), SeenAtUtc));
+        foreach (var id in new uint[] {2703, 851})
+            buffs.Observe(new(owner, id == 851 ? owner : summoner, id, "", 0, 0, "", SeenAtUtc, 10, false, false, false));
+        var hit = Event(0x4078, [], 31) with { Source = pet, AttributedSource = owner,
+            HasSourceStatusSnapshot = false, SeenAtUtc = SeenAtUtc.AddSeconds(5) };
+        ParsedDamageEvent Resolve(ParsedDamageEvent e) => buffs.ApplyQueenOwnerBuffs(trackers.ResolveQueenRaidBuffs(e));
+        Assert.Equal(new uint[] {786,2703}, Resolve(hit).SourceStatuses.Select(s => s.StatusId));
+        Assert.Equal(summoner.EntityId, Assert.Single(Resolve(hit with {SeenAtUtc = SeenAtUtc.AddSeconds(7)}).SourceStatuses).Source.EntityId);
+        Assert.Empty(Resolve(hit with {SeenAtUtc = SeenAtUtc.AddSeconds(11)}).SourceStatuses);
+        Assert.Empty(Resolve(hit with {ActionId = 8}).SourceStatuses);
+        Assert.False(RaidBuffPolicy.IsGuaranteedCritical(Resolve(hit)));
+        Assert.False(RaidBuffPolicy.IsGuaranteedDirectHit(Resolve(hit)));
+    }
+
+    [Fact]
+    public void AssassinateAndPeriodicDamageDoNotGetAWeaponskillGuarantee()
+    {
+        var ninja = Event(0x8C6, [], 30);
+        var dot = Event(100, [new(851, Player(0x1001,31), 0, 4)], 31) with {IsPeriodic = true};
+        foreach (var hit in new[] { ninja, dot })
+        {
+            Assert.False(RaidBuffPolicy.IsGuaranteedCritical(hit));
+            Assert.False(RaidBuffPolicy.IsGuaranteedDirectHit(hit));
+        }
     }
 
     private static ParsedDamageEvent Event(

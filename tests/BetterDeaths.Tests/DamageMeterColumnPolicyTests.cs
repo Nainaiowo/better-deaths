@@ -161,7 +161,6 @@ public sealed class DamageMeterColumnPolicyTests
     }
 
     [Theory]
-    [InlineData(DamageMeterColumn.RaidDamagePerSecond)]
     [InlineData(DamageMeterColumn.NeutralDamagePerSecond)]
     [InlineData(DamageMeterColumn.AdjustedDamagePerSecond)]
     [InlineData(DamageMeterColumn.JobIcon)]
@@ -177,12 +176,39 @@ public sealed class DamageMeterColumnPolicyTests
     }
 
     [Fact]
-    public void DefaultsUseOneNameColumnAndNormalDamageOnly()
+    public void DefaultsShowRaidDpsBesidePersonalDps()
     {
         Assert.Equal(
             [DamageMeterColumn.PlayerName, DamageMeterColumn.TotalDamage,
-             DamageMeterColumn.DamagePerSecond, DamageMeterColumn.DamagePercent],
+             DamageMeterColumn.DamagePerSecond, DamageMeterColumn.RaidDamagePerSecond, DamageMeterColumn.DamagePercent],
             DamageMeterColumnPolicy.CreateDefault());
+    }
+
+    [Fact]
+    public void UpgradingAddsRaidDpsOnlyToTheOldDefaultAndHonorsLaterOptOut()
+    {
+        DamageMeterColumn[] oldDefault = [DamageMeterColumn.PlayerName, DamageMeterColumn.TotalDamage,
+            DamageMeterColumn.DamagePerSecond, DamageMeterColumn.DamagePercent];
+        DamageMeterColumn[] reordered = [DamageMeterColumn.DamagePercent, DamageMeterColumn.TotalDamage,
+            DamageMeterColumn.DamagePerSecond, DamageMeterColumn.PlayerName];
+
+        Assert.Equal(DamageMeterColumnPolicy.CreateDefault(), DamageMeterColumnPolicy.NormalizeSaved(oldDefault, 6));
+        Assert.Equal(reordered, DamageMeterColumnPolicy.NormalizeSaved(reordered, 6));
+        Assert.Equal(oldDefault, DamageMeterColumnPolicy.NormalizeSaved(oldDefault, 7));
+    }
+
+    [Fact]
+    public void SavedLayoutsCanAddMoveAndRemoveRaidDps()
+    {
+        var dps = DamageMeterColumn.DamagePerSecond;
+        var rdps = DamageMeterColumn.RaidDamagePerSecond;
+        var columns = DamageMeterColumnPolicy.Normalize([DamageMeterColumn.PlayerName, dps]);
+        Assert.True(DamageMeterColumnPolicy.PlaceAfter(columns, rdps, dps));
+        Assert.Equal([DamageMeterColumn.PlayerName, dps, rdps], DamageMeterColumnPolicy.Normalize(columns));
+        Assert.True(DamageMeterColumnPolicy.Move(columns, rdps, dps));
+        Assert.Equal([DamageMeterColumn.PlayerName, rdps, dps], DamageMeterColumnPolicy.Normalize(columns));
+        Assert.True(columns.Remove(rdps));
+        Assert.Equal([DamageMeterColumn.PlayerName, dps], DamageMeterColumnPolicy.Normalize(columns));
     }
 
     [Fact]
@@ -203,11 +229,13 @@ public sealed class DamageMeterColumnPolicyTests
     }
 
     [Theory]
-    [InlineData(DamageMeterColumn.RaidDamagePerSecond)]
     [InlineData(DamageMeterColumn.NeutralDamagePerSecond)]
     [InlineData(DamageMeterColumn.AdjustedDamagePerSecond)]
     public void DisabledMetricsLeaveActiveColumnsAndCannotBeDraggedBack(DamageMeterColumn column)
     {
+        Assert.DoesNotContain(column, DamageMeterColumnPolicy.AvailableColumns);
+        Assert.Contains(DamageMeterColumn.DamagePerSecond, DamageMeterColumnPolicy.AvailableColumns);
+        Assert.Contains(DamageMeterColumn.RaidDamagePerSecond, DamageMeterColumnPolicy.AvailableColumns);
         Assert.False(DamageMeterColumnPolicy.IsEnabled(column));
         Assert.Equal([DamageMeterColumn.PlayerName, DamageMeterColumn.DamagePerSecond],
             DamageMeterColumnPolicy.Normalize([DamageMeterColumn.PlayerName, column, DamageMeterColumn.DamagePerSecond]));

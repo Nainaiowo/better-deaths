@@ -10,6 +10,11 @@ internal interface IDamageStatusIdentity
 
 internal static class DamageStatusIdentityPolicy
 {
+    // HP and status slots belong to the message recipient. The action's embedded
+    // actor can point at a different character when a cast also affects its source.
+    public static uint EffectResultRecipient(uint messageRecipient, uint actionActor) =>
+        IsActor(messageRecipient) ? messageRecipient : IsActor(actionActor) ? actionActor : 0;
+
     public static bool TryResolve<T>(IReadOnlyList<T>? snapshots, uint statusId,
         uint packetSourceId, bool isRemoval, out uint sourceId, out T? snapshot)
         where T : class, IDamageStatusIdentity

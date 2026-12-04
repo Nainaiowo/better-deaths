@@ -3,6 +3,21 @@ namespace BetterDeaths.DamageParsing;
 public sealed class ActionPotencyProfileParserTests
 {
     [Theory]
+    [InlineData(3560u, 124u, 100u)]
+    [InlineData(3560u, 129u, 113u)]
+    [InlineData(3560u, 1200u, 7406u)]
+    [InlineData(3560u, 1201u, 7407u)]
+    [InlineData(0u, 1200u, 7406u)]
+    [InlineData(0u, 1201u, 7407u)]
+    [InlineData(0u, 9999u, 0u)]
+    [InlineData(3560u, 9999u, 3560u)]
+    [InlineData(7407u, 1201u, 7407u)]
+    public void PeriodicPotencyComesFromTheActionForThatEffect(uint action, uint status, uint expected)
+    {
+        Assert.Equal(expected, PeriodicDamageRefreshPolicy.PotencyActionId(action, status));
+    }
+
+    [Theory]
     [InlineData("fr-FR")]
     [InlineData("tr-TR")]
     public void EnglishPotencyParsingIsIndependentOfClientCulture(string culture)

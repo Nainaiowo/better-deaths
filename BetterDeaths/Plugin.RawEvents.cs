@@ -48,6 +48,7 @@ namespace BetterDeaths;
 public sealed partial class Plugin
 {
     private long nextDamageCaptureOrder = 1;
+    private readonly List<PeriodicTargetDeathCheck> pendingTerminalTicks = [];
 
     private sealed record RawActionEffectPacket(
         long Sequence,
@@ -100,7 +101,10 @@ public sealed partial class Plugin
         uint CurrentHp,
         uint ShieldHp,
         uint MaxHp,
-        IReadOnlyList<RawStatusSnapshot> Statuses);
+        IReadOnlyList<RawStatusSnapshot> Statuses)
+    {
+        public int StatusSlotCount { get; init; }
+    }
 
     private sealed record RawActorPoseSnapshot(
         DateTime SeenAtUtc,
@@ -168,6 +172,10 @@ public sealed partial class Plugin
         byte IsReplay,
         IReadOnlyList<RawEffectResultStatus> Statuses)
     {
+        public uint MessageRecipientId { get; init; }
+
+        public byte RelatedTargetIndex { get; init; }
+
         public bool CaptureForReview { get; init; }
 
         public bool CaptureForDamageParsing { get; init; }
@@ -209,6 +217,8 @@ public sealed partial class Plugin
     {
         public RawDeathTargetIdentity? DeathTargetIdentity { get; init; }
 
+        public PeriodicTargetDeathCheck? TerminalTick { get; init; }
+
         public bool AllowAutomaticDamageEncounterStart { get; init; }
 
         public bool CaptureForReview { get; init; }
@@ -244,7 +254,8 @@ public sealed partial class Plugin
         public uint CurrentHp;
         public uint MaxHp;
         public ushort CurrentMp;
-        public ushort Unknown3;
+        public byte RelatedTargetIndex;
+        public byte ClassJob;
         public byte DamageShield;
         public byte EffectCount;
         public ushort Unknown6;
@@ -327,6 +338,7 @@ public sealed partial class Plugin
         }
         catch (Exception ex)
         {
+            damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "Action", Reason = ex.GetType().Name, Count = 1 });
             Log.Debug(ex, "Could not process Better Deaths action effect.");
         }
 
@@ -344,6 +356,7 @@ public sealed partial class Plugin
         }
         catch (Exception ex)
         {
+            damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "EffectResult", Reason = ex.GetType().Name, Count = 1 });
             Log.Debug(ex, "Could not process Better Deaths EffectResult packet.");
         }
     }
@@ -413,6 +426,7 @@ public sealed partial class Plugin
         }
         catch (Exception ex)
         {
+            damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "ActorControl", Reason = ex.GetType().Name, Count = 1 });
             Log.Debug(ex, "Could not process Better Deaths ActorControl packet.");
         }
     }
@@ -440,6 +454,17 @@ public sealed partial class Plugin
                 ActorControlUpdateEffectCategory or
                 ActorControlDotCategory ||
              category == ActorControlDeathCategory && IsOverworldDamageCaptureEnabled());
+        if (category == ActorControlDotCategory)
+            damageParsingModule.Evidence?.Record("TickCallback", now, new
+            {
+                TargetId = entityId,
+                RawStatusId = param1,
+                Amount = param2,
+                RawSourceId = param3,
+                ServerSeenAtUtc = CurrentServerFrameTiming?.SeenAtUtc,
+                CaptureForDamageParsing = captureForDamageParsing,
+                CaptureForReview = captureForReview,
+            });
         if (!captureForReview && !captureForDamageParsing)
         {
             return;
@@ -481,6 +506,20 @@ public sealed partial class Plugin
                     ? CaptureRawCombatSnapshot(sourceEntityId, relevantDamageStatusesOnly: true)
                     : null;
 
+        PeriodicTargetDeathCheck? terminal = null;
+        if (captureForDamageParsing && category == ActorControlDotCategory && param1 == 0 && param2 > 0 &&
+            entityId is >= 0x40000000 and < 0x50000000 && targetSnapshot is { CurrentHp: 0, MaxHp: > 0 } &&
+            CurrentServerFrameTiming is { } received)
+        {
+            terminal = pendingTerminalTicks.Find(check => check.TargetId == entityId &&
+                check.MaxHp == targetSnapshot.MaxHp && check.ServerTime == received.SeenAtUtc);
+            if (terminal is null && pendingTerminalTicks.Count < MaxRawActorControlPackets)
+            {
+                terminal = new(entityId, targetSnapshot.MaxHp, received.SeenAtUtc);
+                pendingTerminalTicks.Add(terminal);
+            }
+        }
+
         var packet = new RawActorControlPacket(
             GetNextRawActorControlSequence(),
             now,
@@ -500,6 +539,7 @@ public sealed partial class Plugin
             sourceSnapshot)
         {
             DeathTargetIdentity = captureForReview ? deathTargetIdentity : null,
+            TerminalTick = terminal,
             AllowAutomaticDamageEncounterStart = IsOverworldDamageCaptureEnabled(),
             CaptureForReview = captureForReview,
             CaptureForDamageParsing = captureForDamageParsing,
@@ -577,6 +617,40 @@ public sealed partial class Plugin
             isLocalPlayer ? "LO" : "OO");
     }
 
+    private unsafe void OnBasicEffectResult(uint targetId, IntPtr data, byte replay)
+    {
+        basicEffectResultHook!.Original(targetId, data, replay);
+        try
+        {
+            var now = DateTime.UtcNow;
+            if (data == IntPtr.Zero || !ShouldAcceptDamageParserCapture(now))
+                return;
+
+            var payload = (byte*)data;
+            var count = payload[0];
+            if (count > 64) return;
+            for (var i = 0; i < count; i++)
+            {
+                // Basic EffectResult has a four-byte header and 16-byte entries.
+                var entry = (uint*)(payload + 4 + 16 * i);
+                var recipient = DamageStatusIdentityPolicy.EffectResultRecipient(targetId, entry[1]);
+                EnqueueRawEffectResultPacket(new RawEffectResultPacket(GetNextRawEffectResultSequence(),
+                    now, recipient, entry[0], entry[1], entry[2], 0, 0, 0, 0, replay, [])
+                {
+                    MessageRecipientId = targetId,
+                    RelatedTargetIndex = ((byte*)entry)[12],
+                    CaptureForDamageParsing = true,
+                    ServerFrameTiming = CurrentServerFrameTiming,
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "BasicEffectResult", Reason = ex.GetType().Name, Count = 1 });
+            Log.Debug(ex, "Could not capture basic damage confirmations.");
+        }
+    }
+
     private unsafe void EnqueueRawEffectResult(uint targetId, IntPtr actionIntegrityData, byte isReplay)
     {
         var now = DateTime.UtcNow;
@@ -588,7 +662,20 @@ public sealed partial class Plugin
             return;
         }
 
-        var packet = (EffectResultPacket*)actionIntegrityData;
+        var count = *(byte*)actionIntegrityData;
+        if (count > 16) return;
+        for (var i = 0; i < count; i++)
+        {
+            // The existing view includes the four-byte header before each entry.
+            var packet = (EffectResultPacket*)((byte*)actionIntegrityData + i * (sizeof(EffectResultPacket) - 4));
+            EnqueueFullEffectResult(targetId, packet, isReplay, now, captureForReview && i == 0, captureForDamageParsing);
+        }
+    }
+
+    private unsafe void EnqueueFullEffectResult(uint messageRecipient, EffectResultPacket* packet, byte isReplay,
+        DateTime now, bool captureForReview, bool captureForDamageParsing)
+    {
+        var targetId = DamageStatusIdentityPolicy.EffectResultRecipient(messageRecipient, packet->ActorId);
         var effectCount = Math.Min(packet->EffectCount, (byte)MaxEffectResultEntries);
         var statuses = new List<RawEffectResultStatus>(effectCount);
         var snapshots = captureForDamageParsing && effectCount > 0
@@ -639,11 +726,12 @@ public sealed partial class Plugin
             isReplay,
             statuses)
         {
+            MessageRecipientId = messageRecipient,
+            RelatedTargetIndex = packet->RelatedTargetIndex,
             CaptureForReview = captureForReview,
             CaptureForDamageParsing = captureForDamageParsing,
             ServerFrameTiming = captureForDamageParsing ? CurrentServerFrameTiming : null,
-            TargetSnapshot = statuses.Count > 0
-                ? CaptureStatusSnapshot(targetId != 0 ? targetId : packet->ActorId) : null,
+            TargetSnapshot = statuses.Count > 0 ? CaptureStatusSnapshot(targetId) : null,
         };
         EnqueueRawEffectResultPacket(rawPacket);
     }
@@ -985,7 +1073,8 @@ public sealed partial class Plugin
             rawActionEffectPackets.Enqueue(packet);
             while (rawActionEffectPackets.Count > MaxRawActionEffectPackets)
             {
-                rawActionEffectPackets.Dequeue();
+                var lost = rawActionEffectPackets.Dequeue();
+                damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "Action", Reason = "Capacity", lost.Sequence, lost.SeenAtUtc, Count = 1, lost.DamageCaptureOrder, lost.CaptureForDamageParsing });
             }
         }
     }
@@ -997,7 +1086,8 @@ public sealed partial class Plugin
             rawCombatLogMessages.Enqueue(message);
             while (rawCombatLogMessages.Count > MaxRawCombatLogMessages)
             {
-                rawCombatLogMessages.Dequeue();
+                var lost = rawCombatLogMessages.Dequeue();
+                damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "CombatLog", Reason = "Capacity", lost.Sequence, lost.SeenAtUtc, Count = 1 });
             }
         }
     }
@@ -1010,7 +1100,8 @@ public sealed partial class Plugin
             rawEffectResultPackets.Enqueue(packet);
             while (rawEffectResultPackets.Count > MaxRawEffectResultPackets)
             {
-                rawEffectResultPackets.Dequeue();
+                var lost = rawEffectResultPackets.Dequeue();
+                damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "EffectResult", Reason = "Capacity", lost.Sequence, lost.SeenAtUtc, Count = 1, lost.DamageCaptureOrder, lost.CaptureForDamageParsing });
             }
         }
     }
@@ -1023,7 +1114,8 @@ public sealed partial class Plugin
             rawActorControlPackets.Enqueue(packet);
             while (rawActorControlPackets.Count > MaxRawActorControlPackets)
             {
-                rawActorControlPackets.Dequeue();
+                var lost = rawActorControlPackets.Dequeue();
+                damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "ActorControl", Reason = "Capacity", lost.Sequence, lost.SeenAtUtc, Count = 1, lost.DamageCaptureOrder, lost.CaptureForDamageParsing });
             }
         }
     }
@@ -1066,6 +1158,7 @@ public sealed partial class Plugin
             {
                 Log.Warning("Better Deaths status timing capture lost {Count} updates before queue processing.", droppedStatusTimingUpdates);
                 QueueDebugCaptureRecord("DamageMeterStatusTimingLoss", new { Count = droppedStatusTimingUpdates });
+                damageParsingModule.Evidence?.Record("InputLoss", now, new { Stream = "StatusTiming", Reason = "QueueCapacity", Count = droppedStatusTimingUpdates });
                 droppedStatusTimingUpdates = 0;
             }
         }
@@ -1083,6 +1176,7 @@ public sealed partial class Plugin
             .Select(packet => (packet.DamageCaptureOrder, (object)packet)));
         foreach (var entry in damagePackets.OrderBy(entry => entry.CaptureOrder))
         {
+            if (damageParsingModule.Evidence is { } watcher) RecordEvidenceReceipt(watcher, entry.Packet);
             switch (entry.Packet)
             {
                 case RawActionEffectPacket action:
@@ -1143,7 +1237,8 @@ public sealed partial class Plugin
             var cutoff = now - TimeSpan.FromSeconds(RawActionEffectRetentionSeconds);
             while (rawActionEffectPackets.Count > 0 && rawActionEffectPackets.Peek().SeenAtUtc < cutoff)
             {
-                rawActionEffectPackets.Dequeue();
+                var lost = rawActionEffectPackets.Dequeue();
+                damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "Action", Reason = "Retention", lost.Sequence, lost.SeenAtUtc, Count = 1, lost.DamageCaptureOrder, lost.CaptureForDamageParsing });
             }
 
             if (rawActionEffectPackets.Count == 0)
@@ -1164,7 +1259,8 @@ public sealed partial class Plugin
             var cutoff = now - TimeSpan.FromSeconds(RawCombatLogRetentionSeconds);
             while (rawCombatLogMessages.Count > 0 && rawCombatLogMessages.Peek().SeenAtUtc < cutoff)
             {
-                rawCombatLogMessages.Dequeue();
+                var lost = rawCombatLogMessages.Dequeue();
+                damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "CombatLog", Reason = "Retention", lost.Sequence, lost.SeenAtUtc, Count = 1 });
             }
 
             if (rawCombatLogMessages.Count == 0)
@@ -1185,7 +1281,8 @@ public sealed partial class Plugin
             var cutoff = now - TimeSpan.FromSeconds(RawCombatLogRetentionSeconds);
             while (rawEffectResultPackets.Count > 0 && rawEffectResultPackets.Peek().SeenAtUtc < cutoff)
             {
-                rawEffectResultPackets.Dequeue();
+                var lost = rawEffectResultPackets.Dequeue();
+                damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "EffectResult", Reason = "Retention", lost.Sequence, lost.SeenAtUtc, Count = 1, lost.DamageCaptureOrder, lost.CaptureForDamageParsing });
             }
 
             if (rawEffectResultPackets.Count == 0)
@@ -1206,7 +1303,8 @@ public sealed partial class Plugin
             var cutoff = now - TimeSpan.FromSeconds(RawCombatLogRetentionSeconds);
             while (rawActorControlPackets.Count > 0 && rawActorControlPackets.Peek().SeenAtUtc < cutoff)
             {
-                rawActorControlPackets.Dequeue();
+                var lost = rawActorControlPackets.Dequeue();
+                damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "ActorControl", Reason = "Retention", lost.Sequence, lost.SeenAtUtc, Count = 1, lost.DamageCaptureOrder, lost.CaptureForDamageParsing });
             }
 
             if (rawActorControlPackets.Count == 0)

@@ -44,7 +44,13 @@ internal sealed record RaidBuffMissingStrengthDiagnostic(
     DamageActorIdentity Provider,
     DamageActorIdentity Recipient,
     uint StatusId,
-    int EventCount);
+    int EventCount)
+{
+    public DateTime? FirstSeenAtUtc { get; init; }
+    public DateTime? LastSeenAtUtc { get; init; }
+    public uint? FirstActionId { get; init; }
+    public uint? LastActionId { get; init; }
+}
 
 internal sealed record RaidDamageDiagnostics(
     IReadOnlyList<RaidDamageRateDiagnostic> Rates,
@@ -56,7 +62,7 @@ internal sealed record RaidDamageDiagnostics(
 }
 
 // Aggregated alongside the existing transfers, never a second calculation of credit.
-internal sealed class RaidDamageCreditCollector
+internal sealed class RaidDamageCreditCollector(Action<ParsedDamageEvent, RaidBuffEffect, double>? onCredit = null)
 {
     private readonly Dictionary<(string Provider, string Recipient, uint Status, RaidBuffEffectKind Kind, RaidBuffTargeting Targeting), Credit> credits = [];
     private ParsedDamageEvent current = null!;
@@ -65,6 +71,7 @@ internal sealed class RaidDamageCreditCollector
 
     public void Record(RaidBuffEffect buff, DamageActorIdentity recipient, double amount)
     {
+        onCredit?.Invoke(current, buff, amount);
         var key = (RaidDamageCalculator.GetActorKey(buff.Source), RaidDamageCalculator.GetActorKey(recipient),
             buff.StatusId, buff.Kind, buff.Targeting);
         if (!credits.TryGetValue(key, out var credit))

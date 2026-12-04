@@ -32,7 +32,7 @@ public sealed partial class Plugin
     private unsafe void TryInitializeStatusTiming()
     {
         // Share the existing server-update hooks; Tempera keeps its independent shield-result capture.
-        if (serverFrameHook is null)
+        if (!ServerTimingReceiveEnabled)
             return;
         try
         {
@@ -135,6 +135,7 @@ public sealed partial class Plugin
         }
         catch (Exception ex)
         {
+            damageParsingModule.Evidence?.Record("InputLoss", DateTime.UtcNow, new { Stream = "StatusTiming", Reason = ex.GetType().Name, Count = 1 });
             Log.Debug(ex, "Could not capture Better Deaths status-update timing.");
         }
     }

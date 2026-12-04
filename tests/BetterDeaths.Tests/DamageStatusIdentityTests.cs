@@ -5,6 +5,15 @@ using System.Text.Json;
 
 public sealed class DamageStatusIdentityTests
 {
+    [Theory]
+    [InlineData(0x10128BC2u, 0x40004E05u, 0x10128BC2u)]
+    [InlineData(0x40004E05u, 0x40004E05u, 0x40004E05u)]
+    [InlineData(0xE0000000u, 0x10128BC2u, 0x10128BC2u)]
+    [InlineData(0u, 0x40004E05u, 0x40004E05u)]
+    [InlineData(0u, 0xFFFFFFFFu, 0u)]
+    public void ResultHpAndStatusSlotsUseTheRoutedRecipient(uint recipient, uint actionActor, uint expected) =>
+        Assert.Equal(expected, DamageStatusIdentityPolicy.EffectResultRecipient(recipient, actionActor));
+
     private sealed record Snapshot(uint StatusId, uint SourceId, float RemainingTime = 30) : IDamageStatusIdentity;
     private static readonly DateTime Start = new(2026, 9, 8, 2, 30, 0, DateTimeKind.Utc);
     private static readonly DamageActorIdentity First = new(0x1001, "First", 0, "", true, 24);

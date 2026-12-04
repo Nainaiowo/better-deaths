@@ -4,9 +4,78 @@ using BetterDeaths.DamageParsing;
 
 public sealed class PeriodicSnapshotTests
 {
+    [Theory]
+    [InlineData(false, 0u, 0u)]
+    [InlineData(true, 1u, 0u)]
+    [InlineData(true, 0u, 0u)]
+    [InlineData(true, 0u, 749u)]
+    public void TerminalStatusEvidencePreservesTheRaidDamageContributors(bool cleared, uint hp, uint status)
+    {
+        var tracker = new PeriodicDamageTracker();
+        tracker.Observe(Application() with { ObservationKind = DamageStatusObservationKind.Landing });
+        var check = new PeriodicTargetDeathCheck(Target.EntityId, 1000, Start.AddSeconds(3));
+        var tick = new PeriodicDamageTick(1, Start.AddSeconds(3), Target, status, "", 0, 600, status != 0 ? Source : null)
+        {
+            TargetHp = new(hp, 0, 1000),
+            TargetDeathCheck = check,
+        };
+        if (cleared) check.ConfirmCleared();
+        var hit = Assert.Single(tracker.Process(tick));
+        Assert.Equal(600u, hit.Amount);
+        Assert.Equal(Source.EntityId, hit.Source.EntityId);
+        Assert.Equal(cleared && hp == 0 && status == 0, hit.ExcludedFromPersonalMeter);
+    }
+
+    [Fact]
+    public void ConfirmedTerminalClearKeepsLandedRaidDamageAndOmitsThePersonalHit()
+    {
+        var module = new DamageParsingModule();
+        module.SetCombatActive(true, Start);
+        module.ObserveStatus(Application() with { ObservationKind = DamageStatusObservationKind.Landing });
+        var at = Start.AddSeconds(3);
+        module.ObserveEffectResult(new(at.AddMilliseconds(-1), 1, Target, new(400, 0, 1000)));
+        var check = new PeriodicTargetDeathCheck(Target.EntityId, 1000, at);
+        module.ProcessPeriodicTick(new(2, at, Target, 0, "", 0, 600, null)
+            { TargetHp = new(0, 0, 1000), TargetDeathCheck = check });
+        check.ConfirmCleared();
+        var hit = Assert.Single(module.FlushPendingPeriodicTicks(at.AddSeconds(1), force: true));
+        var stored = module.EndEncounter(at.AddSeconds(2), "End")!;
+        var source = Assert.Single(stored.Sources);
+        Assert.Equal(600u, hit.Amount);
+        Assert.Equal(400.0, source.LandedDamage!.Value, 6);
+        Assert.Equal(0.0, source.ObservedMeterDamage);
+        Assert.Equal(0, source.Hits);
+        Assert.Equal(0, Assert.Single(source.Actions).PeriodicHits);
+        Assert.Equal(0, Assert.Single(stored.Targets).Hits);
+    }
+
     private static readonly DateTime Start = new(2026, 9, 4, 12, 0, 0, DateTimeKind.Utc);
     private static readonly DamageActorIdentity Source = new(0x1001, "Source", 0, "", true, 22);
     private static readonly DamageActorIdentity Target = new(0x40000001, "Target", 0, "", false, 0);
+
+    [Theory]
+    [InlineData(0x1061u, 0x1062u)]
+    [InlineData(0x1063u, 0x1060u)]
+    public void DuelImmunityChangesWhileTheSameTwoDotsAreTicking(uint villain, uint opposingHero)
+    {
+        var module = new DamageParsingModule();
+        var other = Source with { EntityId = 0x1002 };
+        var dot = Application();
+        module.ObserveStatus(dot);
+        module.ObserveStatus(dot with { Source = other });
+        Assert.All(Tick(module), e => Assert.True(e.Amount > 0));
+
+        var role = dot with { Source = Target, StatusId = villain, IsPeriodicDamage = false,
+            SeenAtUtc = Start.AddSeconds(4), DurationSeconds = 20, ObservationKind = DamageStatusObservationKind.Landing };
+        module.ObserveStatus(role);
+        module.ObserveStatus(role with { Target = other, StatusId = opposingHero, DurationSeconds = 4 });
+        var gated = Tick(module, seconds: 6, sequence: 101);
+        Assert.Equal(600u, Assert.Single(gated, e => e.Source == Source).Amount);
+        var immune = Assert.Single(gated, e => e.Source == other);
+        Assert.Equal(0u, immune.Amount);
+        Assert.Equal(0.0, immune.ConfirmedRaidAmount);
+        Assert.All(Tick(module, seconds: 9, sequence: 102), e => Assert.True(e.Amount > 0));
+    }
 
     [Theory]
     [InlineData(false)]
@@ -379,6 +448,154 @@ public sealed class PeriodicSnapshotTests
         Assert.Equal(600u, tick.Amount);
         Assert.Null(tick.SimulatedPeriodicAmount);
         Assert.Equal("Observed source-specific tick", tick.PeriodicEstimateUnavailableReason);
+    }
+
+    [Fact]
+    public void StatusAcknowledgementCannotAddBattleVoiceToAnEarlierUnbuffedCast()
+    {
+        var module = new DamageParsingModule();
+        var cast = Application() with { DurationSeconds = 0, HasSourceStatusSnapshot = false,
+            ObservationKind = DamageStatusObservationKind.Announcement };
+        module.ObserveStatus(cast);
+        var buff = new DamageStatusSnapshot(141, Source with { EntityId = 0x1002 }, 0, 20);
+        module.ObserveStatus(cast with { ActionId = 0, DurationSeconds = 30, SeenAtUtc = Start.AddSeconds(1),
+            ObservationKind = DamageStatusObservationKind.Landing, HasSourceStatusSnapshot = true, SourceStatuses = [buff] });
+        Assert.Empty(Assert.Single(Tick(module)).SourceStatuses);
+    }
+
+    [Fact]
+    public void CombinedRaidDamageUsesThePacketAndFrozenApplicationWeights()
+    {
+        var module = new DamageParsingModule();
+        Calibrate(module, 1000);
+        module.ObserveStatus(Application());
+        Calibrate(module, 9000, sequence: 2, seconds: 1);
+        module.ObserveStatus(Application() with { StatusId = 0x501, SeenAtUtc = Start.AddSeconds(1.5) });
+        var parts = Tick(module).OrderBy(t => t.StatusId).ToArray();
+        Assert.Equal(2, parts.Length);
+        Assert.True(parts[0].RawRaidAmount < parts[1].RawRaidAmount);
+        Assert.Equal(600, parts.Sum(t => t.RawRaidAmount));
+        Assert.NotEqual(600, parts.Sum(t => t.RawMeterAmount));
+    }
+
+    [Fact]
+    public void GroundTickCarriesTheCastersBuffsAfterTheyExpire()
+    {
+        var module = new DamageParsingModule();
+        var bard = Source with { EntityId = 0x1002 };
+        module.ObserveStatus(new(Source, bard, 141, "Battle Voice", 0, 0, "", Start, 2, false, false, false));
+        var cast = Application() with { Target = Source, StatusId = 749, DurationSeconds = 0,
+            HasSourceStatusSnapshot = false, HasTargetStatusSnapshot = false,
+            ObservationKind = DamageStatusObservationKind.Announcement };
+        module.ObserveStatus(cast);
+        module.ObserveStatus(cast with { ActionId = 0, DurationSeconds = 15, SeenAtUtc = Start.AddSeconds(1),
+            ObservationKind = DamageStatusObservationKind.Landing });
+        var tick = Assert.Single(Tick(module, seconds: 4, statusId: 749));
+        Assert.Contains(tick.SourceStatuses, snapshot => snapshot.StatusId == 141 && snapshot.Source == bard);
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public void WildfireCreditsDokumoriAtPlacementAndDetonation(bool atPlacement, bool atDetonation, bool captured)
+    {
+        var module = new DamageParsingModule();
+        var ninja = Source with { EntityId = 0x1002, ClassJobId = 30 };
+        var debuff = new DamageStatusApplication(Target, ninja, 0xF09, "Dokumori", 0, 0, "", Start,
+            atDetonation ? 20 : 2, false, false, false);
+        if (atPlacement) module.ObserveStatus(debuff);
+        module.ObserveStatus(Application() with { StatusId = 861, ActionId = 2878, DurationSeconds = 10,
+            HasTargetStatusSnapshot = captured, PeriodicPotency = null,
+            TargetStatuses = captured && atPlacement ? [new(0xF09, ninja, 0, atDetonation ? 20 : 2)] : [] });
+        if (!atPlacement && atDetonation) module.ObserveStatus(debuff with { SeenAtUtc = Start.AddSeconds(3) });
+        var tick = Assert.Single(Tick(module, seconds: 8, statusId: 861));
+        Assert.Equal(atPlacement ? 1 : 0, tick.WildfireApplicationDebuffs?.Count ?? 0);
+        Assert.Equal((atPlacement ? 1 : 0) + (atDetonation ? 1 : 0),
+            RaidDamageCalculator.GetEffects(tick).Count(b => b.StatusId == 0xF09 && b.Source.EntityId == ninja.EntityId));
+    }
+
+    [Theory]
+    [InlineData(0u, 1u, 0u, 0)]
+    [InlineData(0u, 2u, 0u, 600)]
+    [InlineData(0u, 1u, 50u, 600)]
+    [InlineData(2706u, 1u, 0u, 0)]
+    [InlineData(2706u, 2u, 0u, 600)]
+    [InlineData(2706u, 1u, 50u, 600)]
+    public void TickAtOneHpRequiresAnEarlierUnshieldedFloorObservation(uint status, uint before, uint shield, double expected)
+    {
+        var resolver = new EffectiveDamageResolver();
+        var tracker = new PeriodicDamageTracker();
+        tracker.Observe(Application());
+        resolver.ObserveEffectResult(new(Start.AddSeconds(2), 1, Target, new(before, shield, 1000)));
+        var tick = new PeriodicDamageTick(2, Start.AddSeconds(3), Target, status, "", 0, 600, status == 0 ? null : Source)
+            { TargetHp = new(1, 0, 1000) };
+        var share = Assert.Single(resolver.ResolvePeriodic(tick, tracker.Process(tick)));
+        Assert.Equal(expected, share.RawRaidAmount);
+        Assert.Equal(600u, share.Amount);
+    }
+
+    [Fact]
+    public void GroundTickWithStaleHpInTheSameFrameIsCappedByConfirmedEnemyHp()
+    {
+        var resolver = new EffectiveDamageResolver();
+        var tracker = new PeriodicDamageTracker();
+        resolver.ObserveEffectResult(new(Start, 1, Target, new(1, 0, 1000)));
+        var tick = new PeriodicDamageTick(2, Start, Target, 2706, "Slipstream", 0, 600, Source)
+            { TargetHp = new(250, 0, 1000) };
+        var share = Assert.Single(resolver.ResolvePeriodic(tick, tracker.Process(tick)));
+        Assert.Equal(1, share.RawRaidAmount);
+        Assert.Equal(600u, share.Amount);
+    }
+
+    [Theory]
+    [InlineData(1u, 0u, 0)]
+    [InlineData(1u, 50u, 600)]
+    [InlineData(1000u, 0u, 600)]
+    public void DirectHitRequiresAnUnshieldedFloorAtSendAndConfirmation(uint hp, uint shield, double expected)
+    {
+        var resolver = new EffectiveDamageResolver();
+        var target = new DamageActionTarget(0, Target, [new(0, 3, 0, 0, 0, 0, 600)])
+            { TargetHp = new(hp, shield, 1000) };
+        var packet = new DamageActionPacket(1, Start, 123, Source, 23, "Circle of Scorn", [target])
+            { HasDamageConfirmations = true };
+        resolver.ObserveDirect(new DirectDamageParser().Parse(packet));
+        var landed = Assert.Single(resolver.ObserveEffectResult(new(Start.AddSeconds(1), 123, Target, new(1, 0, 1000))));
+        Assert.Equal(expected, landed.RawRaidAmount);
+        Assert.Equal(600u, landed.Amount);
+    }
+
+    [Theory]
+    [InlineData(500u, 0u, 1200u, false, 1u, 400)]
+    [InlineData(900u, 0u, 400u, true, 0u, 400)]
+    [InlineData(900u, 0u, 450u, true, 0u, 800)]
+    [InlineData(500u, 50u, 1200u, false, 1u, 500)]
+    [InlineData(500u, 0u, 1200u, false, 30u, 800)]
+    public void FinishingHitUsesRemainingHpAfterAnUnshieldedTick(uint tickSnapshot, uint shield,
+        uint hpAtSend, bool sentAfterTick, uint finalHp, double expected)
+    {
+        var resolver = new EffectiveDamageResolver();
+        var tracker = new PeriodicDamageTracker();
+        tracker.Observe(Application());
+        var sendTime = sentAfterTick ? Start.AddMilliseconds(700) : Start;
+        var target = new DamageActionTarget(0, Target, [new(0, 3, 0, 0, 0, 0, 800)])
+            { TargetHp = new(hpAtSend, 0, 2000) };
+        var packet = new DamageActionPacket(1, sendTime, 123, Source, 23, "Finisher", [target])
+            { HasDamageConfirmations = true };
+        var parsed = new DirectDamageParser().Parse(packet);
+        if (!sentAfterTick) resolver.ObserveDirect(parsed);
+        resolver.ObserveEffectResult(new(Start.AddMilliseconds(500), 75, Target, new(500, shield, sentAfterTick ? 2000u : 0u)));
+        var tick = new PeriodicDamageTick(2, Start.AddMilliseconds(600), Target, 0, "", 0, 100, null)
+            { TargetHp = new(tickSnapshot, shield, 2000) };
+        resolver.ResolvePeriodic(tick, tracker.Process(tick));
+        if (sentAfterTick) resolver.ObserveDirect(parsed);
+        var hit = Assert.Single(resolver.ObserveEffectResult(new(Start.AddSeconds(1), 123, Target, new(finalHp, 0, 2000))));
+        Assert.Equal(expected, hit.RawRaidAmount);
     }
 
     private static DamageStatusApplication Application() => new(

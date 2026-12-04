@@ -34,6 +34,32 @@ public sealed class CapturedPacketTimingHeaderTests
 
     [Theory]
     [MemberData(nameof(CapturedHeaders))]
+    public void ReceiverOutputUsesTheExactFrameMillisecond(string name)
+    {
+        var sample = GetExample(name);
+        var frame = Convert.FromHexString(sample.FrameHeaderHex);
+        var milliseconds = BinaryPrimitives.ReadUInt64LittleEndian(frame.AsSpan(16));
+        Assert.True(DamagePacketTimingReader.TryReadDelivery(sample.IpcLength, milliseconds, sample.ReceivedAtUtc,
+            out var actual, out var reason));
+        Assert.Equal(sample.ExpectedServerTimeUtc, actual);
+        Assert.Equal(DamagePacketTimingRejection.None, reason);
+    }
+
+    [Theory]
+    [InlineData(15, 1, (int)DamagePacketTimingRejection.IpcLengthOutOfRange)]
+    [InlineData(65537, 1, (int)DamagePacketTimingRejection.IpcLengthOutOfRange)]
+    [InlineData(16, 0, (int)DamagePacketTimingRejection.InvalidUnixTimestamp)]
+    [InlineData(16, 1, (int)DamagePacketTimingRejection.TimestampOutsideReceiptWindow)]
+    public void InvalidReceiverOutputNeverProducesATimestamp(int length, long milliseconds, int expectedReason)
+    {
+        Assert.False(DamagePacketTimingReader.TryReadDelivery((ulong)length, (ulong)milliseconds, DateTime.UtcNow,
+            out var time, out var reason));
+        Assert.Equal((DamagePacketTimingRejection)expectedReason, reason);
+        Assert.Equal(default, time);
+    }
+
+    [Theory]
+    [MemberData(nameof(CapturedHeaders))]
     public async Task CapturedZeroProtocolHeaderPreservesItsExactTimeThroughDeferredHandoff(string name)
     {
         var sample = GetExample(name);

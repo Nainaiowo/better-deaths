@@ -15,12 +15,13 @@ public sealed class RaidDamageDiagnosticsTests
     [InlineData(false, false, false, 100u, 0.0, 0.0)]
     [InlineData(false, true, false, 150u, 20.0, 0.0)]
     [InlineData(false, false, true, 125u, 0.0, 20.0)]
-    [InlineData(false, true, true, 1875u, 225.75697249901174, 248.48605500197664)]
-    [InlineData(true, false, false, 1000u, 119.41254593826464, 184.70431988817668)]
-    public void PublishedRedistributionExamplesHaveExactExpectedCredit(
+    [InlineData(false, true, true, 2000u, 245.97928319915673, 298.0207168008434)]
+    [InlineData(true, false, false, 1200u, 52.11642842347981, 55.17768922357902)]
+    public void RedistributionExamplesHaveExactExpectedCredit(
         bool periodic, bool critical, bool direct, uint amount, double expectedCritical, double expectedDirect)
     {
-        // Independent fixtures evaluated from https://www.fflogs.com/help/rdps (5.0 math).
+        // FFLogs Buff Allocation Math, pp. 2–6. In the rolled CDH case the two
+        // external-cause probabilities are 0.1/0.25 and 0.2/0.25.
         var hit = Hit(amount, critical, direct) with { IsPeriodic = periodic,
             SourceStatuses = [Buff(0x312, Provider), Buff(0x8D, OtherProvider)] };
         var result = RaidDamageCalculator.CalculateBoth([hit], [], includeDiagnostics: true);
@@ -124,6 +125,9 @@ public sealed class RaidDamageDiagnosticsTests
     {
         var hit = Hit(106) with { SourceStatuses = [Buff(status, Provider) with { HasParameter = false }] };
         var missing = RaidDamageCalculator.CalculateBoth([hit], [], true);
+        var evidence = Assert.Single(missing.Diagnostics.MissingStrength);
+        Assert.Equal(hit.SeenAtUtc, evidence.FirstSeenAtUtc);
+        Assert.Equal(hit.ActionId, evidence.FirstActionId);
         Assert.Equal(status, Assert.Single(missing.Diagnostics.MissingStrength).StatusId);
         Assert.Empty(missing.Diagnostics.RawCredits);
         var resolved = RaidDamageCalculator.CalculateBoth([hit with { SourceStatuses = [Buff(status, Provider) with { AppliedParameter = 6 }] }], [], true);

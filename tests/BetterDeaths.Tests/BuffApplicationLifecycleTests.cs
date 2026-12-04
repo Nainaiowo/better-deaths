@@ -250,7 +250,60 @@ public sealed class BuffApplicationLifecycleTests
     private static IReadOnlyList<DamageStatusSnapshot> Active(RaidBuffTracker tracker, double at) =>
         tracker.ApplyConfirmed(Buff(at, 3887) with { Source = Player }).SourceStatuses;
 
+    [Fact]
+    public void ObservedTechnicalFinishUsesOnlyTheMatchingRecipientsFreshCast()
+    {
+        const uint finish = 1822;
+        var tracker = new RaidBuffTracker(true);
+        tracker.Observe(Buff(1, finish) with
+        {
+            ActionId = 100, DurationSeconds = 0, ObservationKind = DamageStatusObservationKind.Announcement,
+            ApplicationSequence = 42, AppliedParameter = 3,
+        });
+        Assert.Empty(Active(tracker, 1.1));
+        Snapshot(tracker, 1.2, finish, 5);
+        Assert.Null(Assert.Single(Active(tracker, 1.2)).AppliedParameter);
+        Snapshot(tracker, 1.4, finish, 20);
+        Assert.Equal((byte)3, Assert.Single(Active(tracker, 1.4)).AppliedParameter);
+        var other = Player with { EntityId = 0x1010 };
+        tracker.Observe(Buff(1.5, finish) with { Target = other, DurationSeconds = 20 });
+        Assert.Null(Assert.Single(tracker.ApplyConfirmed(Buff(1.5, finish) with { Source = other }).SourceStatuses).AppliedParameter);
+        tracker.Observe(Buff(1.6, finish) with { IsRemoval = true });
+        Snapshot(tracker, 1.7, finish, 20);
+        Assert.Null(Assert.Single(Active(tracker, 1.7)).AppliedParameter);
+    }
+
     private static void Snapshot(RaidBuffTracker tracker, double at, uint status, float duration) =>
         tracker.ObserveSnapshots(Buff(at, status) with { Source = Player, HasSourceStatusSnapshot = true,
             SourceStatuses = [new(status, Provider, 0, duration)] });
+
+    [Fact]
+    public void TechnicalFinishCreditUsesOnlyItsOriginalAnnouncedRecipientAndSequence()
+    {
+        const uint finish = 1822;
+        var tracker = new RaidBuffTracker();
+        void Announce(double at, uint sequence, byte strength) =>
+            tracker.Observe(Buff(at, finish) with
+            {
+                ActionId = 33218, DurationSeconds = 0, ApplicationSequence = sequence, AppliedParameter = strength,
+                ObservationKind = DamageStatusObservationKind.Announcement,
+            });
+        DamageStatusSnapshot Read(double at, DamageActorIdentity recipient, DamageActorIdentity provider, uint? sequence) =>
+            Assert.Single(tracker.ApplyFallback(Buff(at, finish) with
+            {
+                Source = recipient, HasSourceStatusSnapshot = true,
+                SourceStatuses = [new(finish, provider, 0, (float)(20 - at)) { ApplicationSequence = sequence }],
+            }).SourceStatuses);
+
+        Announce(0, 100, 5);
+        Assert.Equal((byte)5, Read(0.1, Player, Provider, 100).AppliedParameter);
+        Announce(2, 101, 3);
+        var earlier = Read(3, Player, Provider, 100);
+        Assert.Equal((byte)5, earlier.RaidCreditAppliedParameter);
+        Assert.Null(earlier.AppliedParameter);
+        Assert.Null(Read(3, Player, Provider, 102).RaidCreditAppliedParameter);
+        Assert.Null(Read(3, Player, Provider, null).RaidCreditAppliedParameter);
+        Assert.Null(Read(3, Player with { EntityId = 0x1010 }, Provider, 100).RaidCreditAppliedParameter);
+        Assert.Null(Read(3, Player, Provider with { EntityId = 0x1011 }, 100).RaidCreditAppliedParameter);
+    }
 }

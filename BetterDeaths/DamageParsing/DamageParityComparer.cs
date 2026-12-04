@@ -105,7 +105,7 @@ internal static class DamageParityComparer
         var localSources = local.Sources
             .Where(source => DamageMeterCombatantPolicy.ShouldDisplay(source.Source))
             .ToList();
-        var localEvents = local.Events.Where(entry => entry.MeterEligibility == DamageMeterEligibility.Eligible &&
+        var localEvents = local.Events.Where(entry => entry.MeterEligibility == DamageMeterEligibility.Eligible && !entry.ExcludedFromPersonalMeter &&
             entry.Outcome == DamageEventOutcome.Damage &&
             DamageMeterCombatantPolicy.ShouldDisplay(entry.AttributedSource ?? entry.Source)).ToList();
         if (localSources.GroupBy(source => Normalize(source.Source.Name)).Any(group =>

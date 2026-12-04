@@ -246,6 +246,26 @@ public sealed class ConfirmedBuffSnapshotTests
     }
 
     [Fact]
+    public void DamageDownUsesTheSignedApplicationByteWhenTheLandedStackIsZero()
+    {
+        var tracker = new RaidBuffTracker(confirmedOnly: true);
+        var grant = Buff(0) with { Source = Enemy, StatusId = 0xB5F, ApplicationSequence = 42 };
+        tracker.Observe(grant with
+        {
+            ActionId = 100, ObservationKind = DamageStatusObservationKind.Announcement,
+            DurationSeconds = 0, Parameter = 0xA6, AppliedParameter = 0xA6,
+        });
+        tracker.Observe(grant with
+        {
+            SeenAtUtc = Start.AddSeconds(1), ObservationKind = DamageStatusObservationKind.Landing,
+            Parameter = 0, HasParameter = false,
+        });
+        var landed = Assert.Single(tracker.ApplyConfirmed(Application(2)).SourceStatuses);
+        Assert.False(PersonalDamageModifierPolicy.HasUnknownStrength(landed));
+        Assert.Equal(-0.90, Assert.Single(PersonalDamageModifierPolicy.GetEffects(landed, 3, 3)).Amount, 10);
+    }
+
+    [Fact]
     public void PendingParameterDoesNotUpgradeAnExistingBuffFromAnUnknownSnapshot()
     {
         var tracker = new RaidBuffTracker(confirmedOnly: true);

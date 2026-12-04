@@ -408,6 +408,173 @@ public sealed class RaidDamageCalculatorTests
     }
 
     [Fact]
+    public void WeaknessWithNeutralDamageFactorKeepsOnlyChanceCreditOnObservedMonkHit()
+    {
+        var monk = Dealer with { ClassJobId = 20, Level = 100 };
+        var source = new[] { Status(43, monk), Status(1181, monk), Status(1185, monk),
+            Status(2105, Buffer) with { AppliedParameter = 5 }, Status(786, SecondBuffer) };
+        var hit = CreateEvent(30000, critical: true) with { Source = monk, AttributedSource = monk,
+            SourceStatuses = source, TargetStatuses = [Status(3849, Buffer)],
+            HasSourceStatusSnapshot = true, HasTargetStatusSnapshot = true, SourceBaseRates = new(.25, .30) };
+        Assert.Equal(1.0, PeriodicRaidAllocation.SplitMultiplier(hit, includeWeakness: true));
+        var adjusted = Calculate(hit);
+        Assert.Equal(0, Given(adjusted, Buffer));
+        Assert.True(Given(adjusted, SecondBuffer) > 0);
+        Assert.True(Given(Calculate(hit with { HasTargetStatusSnapshot = false }), Buffer) > 0);
+        Assert.True(Given(Calculate(hit with { SourceStatuses = source.Where(s => s.StatusId != 1181).ToArray() }), Buffer) > 0);
+        Assert.True(Given(Calculate(hit with { IsPeriodic = true }), Buffer) > 0);
+    }
+
+    [Fact]
+    public void StarfallUsesRolledBattleVoiceCreditWhileRetainingBothGameGuarantees()
+    {
+        var hit = CreateEvent(125, critical: true, directHit: true, actionId: 0x64C0) with
+        {
+            SourceBaseRates = new(0.2, 0.3),
+            SourceStatuses = [Status(0x8D, Buffer)],
+        };
+        Assert.True(RaidBuffPolicy.IsGuaranteedCritical(hit));
+        Assert.True(RaidBuffPolicy.IsGuaranteedDirectHit(hit));
+        // Of the 50% total direct-hit chance, 20 percentage points came from Battle Voice.
+        Assert.Equal(125 * (0.2 / 0.5) * (1 - 1 / 1.25), Given(Calculate(hit), Buffer), 8);
+    }
+
+    [Fact]
+    public void ReportedOrdinaryDotonTickGetsZeroBattleVoiceCredit()
+    {
+        var tick = CreateEvent(6737, actionId: 501) with
+        {
+            IsPeriodic = true, StatusId = 501, SourceBaseRates = new(0.25, 0.32),
+            SourceStatuses = [Status(141, Buffer)],
+            PeriodicEstimateUnavailableReason = "Observed source-specific tick",
+        };
+        Assert.True(Given(Calculate(tick), Buffer) > 0);
+        Assert.Equal(0, Given(Calculate(tick with { PeriodicRollKnown = true }), Buffer));
+    }
+
+    [Theory]
+    [InlineData(17829u, true, 0.56)]
+    [InlineData(17829u, false, 1.11)]
+    [InlineData(17828u, true, 1.11)]
+    public void CombinedTickEstimateUsesMedicineAndTheObservedIceVeilShield(uint npc, bool shielded, double expected)
+    {
+        var tick = CreateEvent(1000) with
+        {
+            Target = Target with { BaseId = npc },
+            SourceStatuses = [Status(49, Dealer), Status(1878, Buffer)],
+            TargetStatuses = shielded ? [Status(0x896, Target)] : [],
+        };
+        Assert.Equal(expected, PeriodicRaidAllocation.SplitMultiplier(tick), 8);
+        Assert.Single(RaidDamageCalculator.GetEffects(tick));
+    }
+
+    [Fact]
+    public void SnapshotMultiplierRoundsAnExactHalfCentUp()
+    {
+        var tick = CreateEvent(1000) with
+        {
+            SourceStatuses = [Status(0x4C, Dealer), Status(0xB5F, Dealer) with { Parameter = 166 }],
+        };
+        Assert.Equal(0.125, PeriodicRaidAllocation.SplitMultiplier(tick, snapshot: false), 12);
+        Assert.Equal(0.13, PeriodicRaidAllocation.SplitMultiplier(tick));
+    }
+
+    [Theory]
+    [InlineData(0xAA0u, GcdPersonalBuff.LifeOfTheDragon, false, 1.27)]
+    [InlineData(GcdPersonalBuff.LifeOfTheDragon, 0xAA0u, false, 1.26)]
+    [InlineData(0x512u, 0u, true, 0.56)]
+    public void SnapshotRoundsAfterCombiningSourceAndTargetPercentages(uint first, uint second, bool shield, double expected)
+    {
+        var hit = CreateEvent(1000) with
+        {
+            Target = Target with { BaseId = 17829 },
+            SourceStatuses = second == 0 ? [Status(first, Dealer)] : [Status(first, Dealer), Status(second, Dealer)],
+            TargetStatuses = shield ? [Status(0x896, Target)] : [],
+        };
+        Assert.Equal(expected, PeriodicRaidAllocation.SplitMultiplier(hit));
+    }
+
+    [Fact]
+    public void ConfirmedHitAtAnEnemyHpFloorCalibratesPotencyWithoutDealingDamage()
+    {
+        var paladin = Dealer with { ClassJobId = 19, Level = 100 };
+        var hit = CreateEvent(9000, actionId: 23) with { Source = paladin, AttributedSource = paladin };
+        var floor = hit with { ConfirmedRaidAmount = 0, CalculatedAmount = 0, TargetHpBefore = new(1,0,50000),
+            TargetHpAfter = new(1,0,50000), ResolutionQuality = DamageResolutionQuality.Resolved };
+        var expected = Assert.Single(PeriodicRaidAllocation.MeasureEncounterPotency([hit])).Value;
+        Assert.Equal(expected, Assert.Single(PeriodicRaidAllocation.MeasureEncounterPotency([floor])).Value);
+        Assert.Equal(0, floor.RawRaidAmount);
+        Assert.Empty(PeriodicRaidAllocation.MeasureEncounterPotency([hit with { ConfirmedRaidAmount = 0 }, hit with { Critical = true }]));
+        Assert.Equal(expected, Assert.Single(PeriodicRaidAllocation.MeasureEncounterPotency(
+            [hit with { MeterAmount = 11250, DirectHit = true, ConfirmedRaidAmount = 7000 }])).Value, 10);
+    }
+
+    [Theory]
+    [InlineData(15, 43u, 9160u, 4580u)]
+    [InlineData(16, 43u, 9160u, 3940u)]
+    [InlineData(16, 44u, 7880u, 2660u)]
+    public void OrdinaryHitsEstablishOneBaselineAcrossDeathPenalties(int ordinaryHits, uint penalty,
+        uint packetTotal, uint expectedFirstShare)
+    {
+        var source = Dealer with { Level = 100 };
+        var other = Buffer with { Level = 100 };
+        var direct = CreateEvent(1000) with { Source = source, AttributedSource = source,
+            CanCalibratePotency = true, DirectPotency = 10 };
+        var hits = Enumerable.Repeat(direct, ordinaryHits).ToList();
+        hits.Add(direct with { Critical = true });
+        hits.Add(direct with { DirectHit = true });
+        hits.Add(direct with { SourceStatuses = [Status(49, source)] });
+        hits.AddRange(Enumerable.Repeat(direct with { Source = other, AttributedSource = other }, 16));
+
+        var tick = CreateEvent(packetTotal / 2) with { Source = source, AttributedSource = source,
+            IsPeriodic = true, PeriodicCombinedAmount = packetTotal, PeriodicCandidateCount = 2,
+            ConfirmedRaidAmount = packetTotal / 2, SnapshotPeriodicPotency = 50,
+            SnapshotDamageLowByte = 100, CriticalRateLowByte = 200 };
+        hits.Add(tick with { SourceStatuses = [Status(penalty, source)] });
+        hits.Add(tick with { Source = other, AttributedSource = other });
+        var landed = PeriodicRaidAllocation.Reconcile(hits, _ => new(0.2, 0.2));
+        Assert.Equal(expectedFirstShare, landed[^2].RawRaidAmount);
+        Assert.Equal(packetTotal - expectedFirstShare, landed[^1].RawRaidAmount);
+    }
+
+    [Fact]
+    public void TwoUnbuffedDotsMustIndependentlyIdentifyOneBaseWithinOrdinaryHits()
+    {
+        (uint Status, double Potency, byte LowByte) first = (100, 20, 178), second = (101, 25, 159);
+        var match = BetterDeaths.Calculations.PeriodicRolls.MeasureUnbuffedPotency(94, 103, [first, second]);
+        Assert.Equal(98.515, match!.Value, 6);
+        Assert.Null(BetterDeaths.Calculations.PeriodicRolls.MeasureUnbuffedPotency(94, 103, [first, first]));
+        Assert.Null(BetterDeaths.Calculations.PeriodicRolls.MeasureUnbuffedPotency(94, 103, [first, (101, 25, 210)]));
+        Assert.Null(BetterDeaths.Calculations.PeriodicRolls.MeasureUnbuffedPotency(85, 116, [first, second]));
+    }
+
+    [Fact]
+    public void CombinedTickWithZeroApplicationByteReconstructsTheObservedResidue()
+    {
+        Assert.Equal(5633, BetterDeaths.Calculations.PeriodicRolls.CombinedWeight(81.628,70,1,0,0.24,0,0));
+        Assert.Equal(5685, BetterDeaths.Calculations.PeriodicRolls.CombinedWeight(81.628,70,1.01,53,0.24,0,0));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void InnerReleaseOnlyConvertsTheObservedAxisOnAnOrdinaryWeaponskill(bool critical, bool direct)
+    {
+        var warrior = Dealer with { ClassJobId = 21 };
+        var hit = CreateEvent(1000, critical: critical, directHit: direct, actionId: 37) with
+        {
+            Source = warrior, AttributedSource = warrior, ActionCategoryId = 3, SourceBaseRates = new(0.2, 0.3),
+            SourceStatuses = [Status(1177, warrior), Status(786, Buffer), Status(141, SecondBuffer)],
+        };
+        Assert.False(RaidBuffPolicy.IsGuaranteedCritical(hit));
+        Assert.False(RaidBuffPolicy.IsGuaranteedDirectHit(hit));
+        var result = Calculate(hit);
+        Assert.Equal(critical ? 1000 * (1 - 1 / 1.055) : 0, Given(result, Buffer), 8);
+        Assert.Equal(direct ? 1000 * (1 - 1 / 1.05) : 0, Given(result, SecondBuffer), 8);
+    }
+
+    [Fact]
     public void PetRaidDamageUsesOwnerRatesAndPetCapturedBuffs()
     {
         var pet = new DamageActorIdentity(
@@ -421,7 +588,7 @@ public sealed class RaidDamageCalculatorTests
             IsPet = true,
         };
         var ownerRateSamples = Enumerable.Range(1, 11)
-            .Select(index => CreateEvent(150, critical: true, actionId: (uint)(500 + index)))
+            .Select(index => CreateEvent(150, critical: index <= 7, actionId: (uint)(500 + index)))
             .ToArray();
         var ownerPeriodic = CreateEvent(1_000, actionId: 700) with
         {
@@ -459,7 +626,7 @@ public sealed class RaidDamageCalculatorTests
 
         Assert.True(Given(result, Buffer) > 0.0);
         Assert.True(Given(result, SecondBuffer) > 0.0);
-        Assert.True(Given(result, Buffer) > Given(result, SecondBuffer));
+        Assert.Equal(Given(result, Buffer), Given(result, SecondBuffer), 9);
         AssertConserved(200.0, result, Dealer, Buffer, SecondBuffer);
     }
 
@@ -502,6 +669,117 @@ public sealed class RaidDamageCalculatorTests
     }
 
     [Fact]
+    public void MachinistLitanyAndSearingSplitMatchesFight25IsolatedHit()
+    {
+        // Fight 25, packet 17075: Excavator crit during Litany and Searing Light.
+        var hit = MachinistLitanyHit(106330, 0.262621359223301, false, true, 36981);
+        foreach (var direct in new[] { false, true })
+        {
+            var result = Calculate(hit with { DirectHit = direct });
+            Assert.Equal(10893.079315102856, Given(result, Buffer), 6);
+            Assert.Equal(4779.215195738702, Given(result, SecondBuffer), 6);
+            AssertConserved(hit.Amount, result, Dealer, Buffer, SecondBuffer);
+        }
+        var nonCrit = Calculate(hit with { Critical = false });
+        Assert.Equal(0, Given(nonCrit, Buffer));
+        Assert.Equal(hit.Amount - hit.Amount / 1.05, Given(nonCrit, SecondBuffer), 6);
+    }
+
+    [Fact]
+    public void MachinistLitanyReassembledHitUsesSelectedDamageAndCreditsEachBuffOnce()
+    {
+        // Fight 25, packet 17048. Use a different effective amount to exercise both selectors.
+        var hit = MachinistLitanyHit(153315, .262621359223301, true, true, 25788, reassembled: true)
+            with { CalculatedAmount = 153315 * .5 };
+        var (raw, effective, diagnostics) = RaidDamageCalculator.CalculateBoth([hit],
+            [SourceSummary(hit.Source, hit.Amount)], includeDiagnostics: true);
+        Assert.Equal(8639.876033361092, Given(raw, Buffer), 6);
+        Assert.Equal(7089.620091683015, Given(raw, SecondBuffer), 6);
+        Assert.Equal(Given(raw, Buffer) * .5, Given(effective, Buffer), 6);
+        Assert.Equal(Given(raw, SecondBuffer) * .5, Given(effective, SecondBuffer), 6);
+        Assert.Equal(2, diagnostics.RawCredits.Count);
+        Assert.All(diagnostics.RawCredits, c => Assert.Equal(1, c.DirectEvents));
+        AssertConserved(hit.RawMeterAmount, raw, Dealer, Buffer, SecondBuffer);
+        AssertConserved(hit.MeterAggregateAmount, effective, Dealer, Buffer, SecondBuffer);
+    }
+
+    [Theory]
+    [InlineData(25, .276, 392051.6779793384)]
+    [InlineData(25, .262621359223301, 397774.3948818049)]
+    [InlineData(26, .2493150684931507, 305098.2711060631)]
+    [InlineData(26, .23778337531486146, 308903.6625186558)]
+    public void MachinistLitanyReplaysLandedCrits(int fight, double baseRate, double expected)
+    {
+        // Sum landed crit damage by identical attribution inputs; the credit scales linearly.
+        uint[] totals = fight == 25
+            ? [478058, 406655, 448421, 169427, 291543, 121882, 1632525, 916428, 9223, 0]
+            : [621501, 0, 644789, 188106, 32749, 77174, 999198, 725089, 73955, 139282];
+        var events = new[] {
+            MachinistLitanyHit(totals[0], baseRate, true, true, 25788, reassembled: true),
+            MachinistLitanyHit(totals[1], baseRate, true, false, 36982),
+            MachinistLitanyHit(totals[2], baseRate, true, true, 36982),
+            MachinistLitanyHit(totals[3], baseRate, false, true, 16503, pet: true),
+            MachinistLitanyHit(totals[4], baseRate, true, true, 16503, pet: true),
+            MachinistLitanyHit(totals[5], baseRate, true, false, 16503, pet: true),
+            MachinistLitanyHit(totals[6], baseRate, false, true, 36981),
+            MachinistLitanyHit(totals[7], baseRate, true, true, 36981),
+            MachinistLitanyHit(totals[8], baseRate, false, false, 36981),
+            MachinistLitanyHit(totals[9], baseRate, true, false, 36981),
+        };
+        Assert.Equal(expected, Given(Calculate(events), Buffer), 6);
+    }
+
+    [Theory]
+    [InlineData(0x8D, false)] // Battle Voice
+    [InlineData(0x4C5, true)] // Chain Stratagem
+    [InlineData(0x756, false)] // Divination
+    public void MachinistLitanyWithUntestedOverlapsKeepsExistingCalculation(uint status, bool targetStatus)
+    {
+        var hit = MachinistLitanyHit(105000, .25, true, true, 36981);
+        var extra = Status(status, SecondBuffer);
+        hit = targetStatus ? hit with { TargetStatuses = [extra] }
+            : hit with { SourceStatuses = [.. hit.SourceStatuses, extra] };
+        var unchanged = Calculate(hit with { Source = Dealer, AttributedSource = Dealer });
+        var actual = Calculate(hit);
+        Assert.Equal(Given(unchanged, Buffer), Given(actual, Buffer), 6);
+        Assert.Equal(Given(unchanged, SecondBuffer), Given(actual, SecondBuffer), 6);
+    }
+
+    private static ParsedDamageEvent MachinistLitanyHit(uint amount, double rate, bool direct,
+        bool searing, uint action, bool reassembled = false, bool pet = false)
+    {
+        var mch = Dealer with { ClassJobId = 31 };
+        var statuses = new List<DamageStatusSnapshot> { Status(0x312, Buffer) };
+        if (searing) statuses.Add(Status(0xA8F, SecondBuffer));
+        if (reassembled) statuses.Add(Status(0x353, mch));
+        return CreateEvent(amount, critical: true, directHit: direct, actionId: action) with
+        {
+            Source = pet ? new DamageActorIdentity(0x4002, "Queen", mch.EntityId, mch.Name, false, 0) { IsPet = true } : mch,
+            AttributedSource = mch,
+            SourceStatuses = statuses,
+            SourceBaseRates = new(rate, .29),
+            ActionCategoryId = pet ? (byte)4 : (byte)3,
+        };
+    }
+
+    [Fact]
+    public void WildfireKeepsItsDamageAndPercentageBuffButGivesNoCritOrDirectHitCredit()
+    {
+        var wildfire = CreateEvent(105_000, actionId: 0x035D) with
+        {
+            IsPeriodic = true,
+            StatusId = 0x035D,
+            SourceStatuses = [Status(0xA8F, Buffer), Status(0x312, SecondBuffer), Status(0x8D, SecondBuffer)],
+            HasSourceStatusSnapshot = true,
+        };
+        var result = Calculate(wildfire);
+        Assert.Equal(0.0, Given(result, SecondBuffer));
+        Assert.Equal(5_000.0, Given(result, Buffer), 6);
+        Assert.Equal(100_000.0, wildfire.Amount - Received(result, Dealer), 6);
+        AssertConserved(105_000, result, Dealer, Buffer, SecondBuffer);
+    }
+
+    [Fact]
     public void PeriodicDamageUsesExpectedCriticalAndDirectHitContribution()
     {
         var damageEvent = CreateEvent(1_000) with
@@ -516,9 +794,47 @@ public sealed class RaidDamageCalculatorTests
         };
         var result = Calculate(damageEvent);
 
-        Assert.True(Given(result, Buffer) > 0.0);
-        Assert.True(Given(result, SecondBuffer) > 0.0);
+        // Page 6 weights the direct and critical portions by their expected damage.
+        Assert.Equal(43.43035701956651, Given(result, Buffer), 9);
+        Assert.Equal(45.98140768631584, Given(result, SecondBuffer), 9);
         AssertConserved(1_000.0, result, Dealer, Buffer, SecondBuffer);
+    }
+
+    [Theory]
+    [InlineData(0.10, 0.20)]
+    [InlineData(0.90, 0.07)] // The existing self buff leaves seven percentage points available.
+    public void BattleVoiceOnTicksCreditsOnlyAddedChance(double baseChance, double gainedChance)
+    {
+        var tick = CreateEvent(10000) with
+        {
+            IsPeriodic = true,
+            SourceBaseRates = new DamageBaseRateSnapshot(0.25, baseChance),
+            SourceStatuses = [Status(0x8AA, Dealer), Status(0x8D, Buffer)],
+        };
+        var expected = 10000 * gainedChance * 0.25 / (1 + 0.25 * Math.Min(1, baseChance + 0.23));
+        var result = Calculate(tick);
+        Assert.Equal(expected, Given(result, Buffer), 6);
+        Assert.Equal(0, Given(result, Dealer));
+        AssertConserved(10000, result, Dealer, Buffer);
+    }
+
+    [Theory]
+    [InlineData(25781, true)] // Ogi Namikiri
+    [InlineData(25782, true)] // Kaeshi: Namikiri
+    [InlineData(36966, true)] // Tendo Setsugekka
+    [InlineData(36968, true)] // Tendo Kaeshi Setsugekka
+    [InlineData(7481, false)] // Gekko can crit, but is not guaranteed to.
+    public void BattleVoiceOnSamuraiSeparatesGuaranteedAndRolledCrits(uint action, bool guaranteed)
+    {
+        var hit = CreateEvent(20000, critical: true, directHit: true, actionId: action) with
+        {
+            SourceBaseRates = new DamageBaseRateSnapshot(0.25, 0.30),
+            SourceStatuses = [Status(0x8D, Buffer)],
+        };
+        Assert.Equal(guaranteed, RaidBuffPolicy.IsGuaranteedCritical(hit));
+        const double portion = 4000;
+        Assert.Equal(portion * 0.2 / 0.5, Given(Calculate(hit), Buffer), 6);
+        Assert.Equal(0, Given(Calculate(hit with { DirectHit = false }), Buffer));
     }
 
     [Fact]
@@ -527,7 +843,7 @@ public sealed class RaidDamageCalculatorTests
         var periodic = CreateEvent(1_000) with
         {
             IsPeriodic = true,
-            CriticalRateLowByte = 145,
+            CriticalRateLowByte = 144, // 400 thousandths modulo 256
             SourceStatuses = [Status(0x312, Buffer)],
             HasSourceStatusSnapshot = true,
         };
@@ -546,6 +862,62 @@ public sealed class RaidDamageCalculatorTests
 
         Assert.Equal(Given(expected, Buffer), Given(resolved, Buffer), 6);
         AssertConserved(3_300.0, resolved, Dealer, Buffer, SecondBuffer);
+    }
+
+    [Theory]
+    [InlineData(66, 0.246)]
+    [InlineData(19, 0.502)]
+    public void ConfirmedDamageUsesTheLargerCriticalSampleToDecodeAnAmbiguousChance(int historySize, double expected)
+    {
+        var direct = Enumerable.Range(0, 20).Select(i => CreateEvent(100, critical: i < 10) with { ConfirmedRaidAmount = 100 });
+        var dot = CreateEvent(200) with
+        {
+            IsPeriodic = true,
+            CriticalRateLowByte = 246,
+            PeriodicEstimateInputs = new(70, 85, 1, null, 5950, 0.246, 0.05, 1.596)
+            {
+                CriticalSampleCount = historySize,
+                CalibrationBaseRates = new(0.246, 0.05),
+            },
+        };
+        var result = RaidDamageCalculator.CalculateBoth([..direct, dot], [SourceSummary(Dealer, 2200)], includeDiagnostics: true);
+        Assert.Equal(expected, Assert.Single(result.Diagnostics.Rates).CriticalRate, 6);
+    }
+
+    [Theory]
+    [InlineData(253, 0.246, 0, 0.253)]
+    [InlineData(118, 0.267, 0.1, 0.274)]
+    public void DotCriticalDamageUsesTheApplicationRate(byte lowByte, double previous, double bonus, double expected)
+    {
+        var rates = PeriodicRaidAllocation.SnapshotCriticalRates(lowByte, previous,
+            [new RaidBuffEffect(786, RaidBuffEffectKind.CriticalChance, bonus, Buffer)]);
+        Assert.Equal(expected, rates.Base, 8);
+        Assert.Equal(expected + bonus, rates.Total, 8);
+    }
+
+    [Theory]
+    [InlineData(1000, 333, 667)]
+    [InlineData(0, 0, 0)]
+    public void SnapshotSharesUseCalibrationAndPreserveTheLandedPacket(int total, int first, int second)
+    {
+        var samples = new List<ParsedDamageEvent>();
+        foreach (var (actor, amount) in new[] { (Dealer, 100u), (Buffer, 200u) })
+        {
+            for (int i = 0; i < 12; i++)
+                samples.Add(CreateEvent(amount) with { Source = actor, AttributedSource = actor,
+                    ActionId = 100, CanCalibratePotency = true, DirectPotency = 100 });
+            samples.Add(CreateEvent(500) with { Source = actor, AttributedSource = actor, IsPeriodic = true,
+                PeriodicCombinedAmount = 1000, PeriodicCandidateCount = 2, ConfirmedRaidAmount = total / 2,
+                // A previously observed solo tick can be unusually high.
+                PeriodicAllocationBasis = actor == Dealer ? PeriodicAllocationBasis.LearnedApplication : PeriodicAllocationBasis.PotencyEstimate,
+                PeriodicAllocationWeight = 500, SnapshotPeriodicPotency = 100,
+                SnapshotDamageLowByte = (byte)amount, CriticalRateLowByte = 50 });
+        }
+        RaidDamageCalculator.CalculateSnapshot(samples, [], false, out var landed);
+        var shares = landed.Where(e => e.IsPeriodic).ToArray();
+        Assert.Equal(first, shares.Single(e => e.Source == Dealer).RawRaidAmount);
+        Assert.Equal(second, shares.Single(e => e.Source == Buffer).RawRaidAmount);
+        Assert.Equal(total, shares.Sum(e => e.RawRaidAmount));
     }
 
     [Fact]
@@ -980,7 +1352,7 @@ public sealed class RaidDamageCalculatorTests
     }
 
     [Fact]
-    public void ZeroObservedDirectHitRateDoesNotDiluteExternalBuffCredit()
+    public void BuffedHitsContributeToTheEncounterRateAfterSubtractingBuffChance()
     {
         var events = Enumerable.Range(0, 11).Select(index => CreateEvent(1_000) with
         {
@@ -990,8 +1362,9 @@ public sealed class RaidDamageCalculatorTests
             SourceStatuses = [Status(0x8D, Buffer)],
         }).ToArray();
         var result = Calculate(events);
-        Assert.Equal(2_500, Given(result, Buffer), 6);
-        Assert.Equal(2_500, Received(result, Dealer), 6);
+        // One direct hit minus 0.2 expected from Battle Voice, over twelve swings.
+        Assert.Equal(1_875, Given(result, Buffer), 6);
+        Assert.Equal(1_875, Received(result, Dealer), 6);
         AssertConserved(23_500, result, Dealer, Buffer, SecondBuffer);
     }
 

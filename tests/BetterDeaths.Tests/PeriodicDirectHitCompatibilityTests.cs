@@ -1,5 +1,6 @@
 namespace BetterDeaths.Tests;
 
+using System.IO.Compression;
 using System.Text.Json;
 using BetterDeaths.DamageParsing;
 
@@ -88,7 +89,6 @@ public sealed class PeriodicDirectHitCompatibilityTests
     [InlineData(0x8778u)]
     [InlineData(0x903Du)]
     [InlineData(0x9076u)]
-    [InlineData(0x8C6u)]
     public void GuaranteedActionsNeverIncreaseTheNaturalHitHistory(uint action)
     {
         var tracker = Warm();
@@ -109,6 +109,48 @@ public sealed class PeriodicDirectHitCompatibilityTests
         Assert.Equal(20, tracker.Capture(Application(), Start.AddSeconds(30)).Samples);
         tracker.Observe(hit with { ActionId = 7, ActionCategoryId = 1, IsAutoAttack = true });
         Assert.Equal(21, tracker.Capture(Application(), Start.AddSeconds(30)).Samples);
+    }
+
+    [Fact]
+    public void FriendlyDamageSuppliesOneRollButSourceEntryDoesNot()
+    {
+        var tracker = Warm();
+        var hit = Hit(21, true) with { Target = Bard with { IsPartyMember = true } };
+        var before = tracker.GetCounts(Source.EntityId);
+        tracker.Observe(hit);
+        tracker.Observe(hit with { IsSourceEntry = true });
+        Assert.Equal((before.Count + 1, before.Hits + 1), tracker.GetCounts(Source.EntityId));
+    }
+
+    [Fact]
+    public void CalibrationTraceIncludesTheDecisionAndCountsForEachRoll()
+    {
+        var directory = Directory.CreateTempSubdirectory("bd-calibration-trace-");
+        try
+        {
+            var tracker = new PeriodicDirectHitCompatibility();
+            using (var watcher = new PeriodicEvidenceWatcher(directory.FullName))
+            {
+                watcher.Begin(Start);
+                tracker.Observe(Hit(1, true), evidence: watcher);
+                tracker.Observe(Hit(2, false) with { IsSourceEntry = true }, evidence: watcher);
+                watcher.End(Start.AddSeconds(3), "test");
+            }
+            using var file = Assert.Single(directory.GetFiles()).OpenRead();
+            using var compressed = new GZipStream(file, CompressionMode.Decompress);
+            using var reader = new StreamReader(compressed);
+            var rows = reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+                .Where(row => row.GetProperty("Kind").GetString() == "DirectHitCalibration")
+                .Select(row => row.GetProperty("Data")).ToArray();
+            Assert.Equal(new[] { "Counted", "SourceEntry" }, rows.Select(r => r.GetProperty("Decision").GetString()));
+            Assert.Equal(new[] { 0, 1 }, rows.Select(r => r.GetProperty("BeforeCount").GetInt32()));
+            Assert.All(rows, r => Assert.Equal(1, r.GetProperty("AfterHits").GetInt32()));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
     }
 
     [Fact]

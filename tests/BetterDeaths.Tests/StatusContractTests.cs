@@ -170,6 +170,44 @@ public class StatusContractTests
         Assert.Equal(A.EntityId, active.Source.EntityId);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void PartnerCountdownMatchesItsDancersCastInEitherDeliveryOrder(bool partnerFirst)
+    {
+        var tracker = new RaidBuffTracker();
+        var cast = Buff(1, 0x71D) with { Target = A, DurationSeconds = 0, ActionId = 36984,
+            ObservationKind = DamageStatusObservationKind.Announcement, AppliedParameter = 5, ApplicationSequence = 11 };
+        var partner = Buff(1, 0x839) with { DurationSeconds = 60, ObservationKind = DamageStatusObservationKind.Observation };
+        tracker.Observe(partnerFirst ? partner : cast);
+        tracker.Observe(partnerFirst ? cast : partner);
+        Assert.Equal((byte)5, Assert.Single(Active(tracker, 2)).AppliedParameter);
+        // Read the native status-list path well after short-lived pending packets have expired.
+        var status = new DamageStatusSnapshot(0x839, A, 0, 10) { HasParameter = false };
+        Snapshot(tracker, 51, status);
+        var hit = Buff(51) with { Source = Player, SourceStatuses = [status], HasSourceStatusSnapshot = true };
+        Assert.Equal((byte)5, Assert.Single(tracker.ApplyFallback(hit).SourceStatuses).AppliedParameter);
+        Assert.Equal((byte)5, Assert.Single(Active(tracker, 51)).AppliedParameter);
+        Assert.Empty(Active(tracker, 62));
+    }
+
+    [Fact]
+    public void PartnerRefreshNeedsMatchingStrengthFromTheSameDancer()
+    {
+        var tracker = new RaidBuffTracker();
+        var partner = Buff(0, 0x839) with { DurationSeconds = 60, AppliedParameter = 5, ApplicationSequence = 7 };
+        tracker.Observe(partner);
+        var other = A with { EntityId = A.EntityId + 1 };
+        tracker.Observe(Buff(30, 0x71D) with { Source = other, Target = other, DurationSeconds = 0,
+            ObservationKind = DamageStatusObservationKind.Announcement, AppliedParameter = 5, ApplicationSequence = 8 });
+        tracker.Observe(partner with { SeenAtUtc = Start.AddSeconds(30), ObservationKind = DamageStatusObservationKind.Observation,
+            AppliedParameter = null, ApplicationSequence = null });
+        Assert.True(RaidBuffPolicy.HasUnknownStrength(Assert.Single(Active(tracker, 31))));
+        tracker.Observe(Buff(30, 0x71D) with { Target = A, DurationSeconds = 0,
+            ObservationKind = DamageStatusObservationKind.Announcement, AppliedParameter = 2, ApplicationSequence = 9 });
+        Assert.Equal((byte)2, Assert.Single(Active(tracker, 31)).AppliedParameter);
+    }
+
     [Fact]
     public void OrdinaryTrackerReconcilesCompleteStatusLists()
     {

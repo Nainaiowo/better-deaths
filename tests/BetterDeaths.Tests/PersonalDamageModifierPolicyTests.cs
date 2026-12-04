@@ -42,7 +42,7 @@ public sealed class PersonalDamageModifierPolicyTests
         { 0xAA0, 0.10 },
         { 0x5AD, 0.10 },
         { 0x776, 0.10 },
-        { 0xF04, 0.15 },
+        { GcdPersonalBuff.LifeOfTheDragon, 0.15 },
         { 0x727, 0.20 },
         { 0x4C, 0.25 },
         { 0x512, 0.13 },
@@ -77,11 +77,13 @@ public sealed class PersonalDamageModifierPolicyTests
         Assert.Equal(expected, Assert.Single(PersonalDamageModifierPolicy.GetEffects(Status(0x512), 2, 3, level)).Amount);
     }
 
-    [Fact]
-    public void DeathsDesignOnlyNormalizesItsOwnersDamageAndNeverAddsRaidCredit()
+    [Theory]
+    [InlineData(0xA1Au)]
+    [InlineData(0xF42u)]
+    public void PersonalTargetVulnerabilityOnlyNormalizesItsOwnersDamage(uint id)
     {
-        Assert.True(DamageStatusCapturePolicy.IsRelevant(0xA1A));
-        var status = new DamageStatusSnapshot(0xA1A, Dealer, 0, 60);
+        Assert.True(DamageStatusCapturePolicy.IsRelevant(id));
+        var status = new DamageStatusSnapshot(id, Dealer, 0, 15);
         Assert.Equal(0.10, Assert.Single(PersonalDamageModifierPolicy.GetTargetEffects(status, Dealer)).Amount);
         Assert.Empty(PersonalDamageModifierPolicy.GetTargetEffects(status, ReferenceDealer));
         Assert.Empty(PersonalDamageModifierPolicy.GetTargetEffects(status with { Source = Dealer with { EntityId = 0 } }, Dealer));
@@ -301,6 +303,59 @@ public sealed class PersonalDamageModifierPolicyTests
         Assert.Equal(3u, damageEvent.ActionCategoryId);
     }
 
+    [Theory]
+    [InlineData(true, 1.15)]
+    [InlineData(false, 1.0)]
+    public void PersonalDotFreezesReadinessAtApplication(bool appliedBeforeRemoval, double expected)
+    {
+        var module = new DamageParsingModule();
+        var dragoon = new DamageActorIdentity(0x10000001, "Dragoon", 0, string.Empty, true, 22) { IsPartyMember = true, Level = 100 };
+        var boss = new DamageActorIdentity(0x40000001, "Boss", 0, string.Empty, false, 0);
+        var at = new DateTime(2026, 12, 4, 0, 0, 0, DateTimeKind.Utc);
+        module.ObserveStatus(new(dragoon, dragoon, PeriodicDamageTracker.NastrondReady, "Nastrond Ready", 0, 3555,
+            "Geirskogul", at, 0, false, false, false)
+        { ObservationKind = DamageStatusObservationKind.Announcement });
+        if (!appliedBeforeRemoval)
+            module.ObserveNastrondReadyRemoval(dragoon.EntityId, at.AddSeconds(2));
+        module.ObserveStatus(new(boss, dragoon, 2719, "Chaotic Spring", 0, 25772, "Chaotic Spring",
+            at.AddSeconds(appliedBeforeRemoval ? 1 : 3), 24, true, false, false)
+        {
+            PeriodicPotency = 45, CriticalRateLowByte = 150, BaseDamageLowByte = 80,
+            SourceStatuses = [new(GcdPersonalBuff.LifeOfTheDragon, dragoon, 0, 17)],
+            HasSourceStatusSnapshot = true,
+        });
+        if (appliedBeforeRemoval)
+            module.ObserveNastrondReadyRemoval(dragoon.EntityId, at.AddSeconds(2));
+        var tick = new PeriodicDamageTick(9, at.AddSeconds(4), boss, 0, string.Empty, 0, 100, null);
+        var hits = module.ProcessPeriodicTick(tick);
+        var hit = Assert.Single(hits.Count > 0 ? hits : module.FlushPendingPeriodicTicks(tick.SeenAtUtc.AddMilliseconds(50)));
+        Assert.Equal(expected, hit.PeriodicCompatibilityEstimate!.Inputs!.DamageMultiplier, 8);
+        Assert.Contains(hit.SourceStatuses, status => status.StatusId == GcdPersonalBuff.LifeOfTheDragon);
+    }
+
+    [Fact]
+    public void DragonGaugeSurvivesNastrondAndStaysInTheDotSnapshotAfterExpiry()
+    {
+        var module = new DamageParsingModule();
+        var dragoon = Dealer with { Level = 100 };
+        ParsedDamageEvent Hit(uint action, int second, long sequence) =>
+            Assert.Single(module.Process(DirectPacket(1000, [], dragoon, sequence) with
+                { ActionId = action, SeenAtUtc = SeenAtUtc.AddSeconds(second) }));
+        static bool HasGauge(ParsedDamageEvent hit) =>
+            hit.SourceStatuses.Any(s => s.StatusId == GcdPersonalBuff.LifeOfTheDragon);
+
+        Assert.False(HasGauge(Hit(3555, 0, 1)));
+        Assert.True(HasGauge(Hit(7400, 2, 2)));
+        Assert.Empty(PersonalDamageModifierPolicy.GetEffects(Status(0xF04), 3, 3, 100));
+        module.ObserveStatus(PeriodicApplication([], dragoon) with { SeenAtUtc = SeenAtUtc.AddSeconds(4) });
+        Assert.False(HasGauge(Hit(100, 20, 3)));
+        Assert.True(HasGauge(Assert.Single(ProcessPeriodicTick(module, seconds: 21, sequence: 4))));
+
+        Hit(3555, 60, 5);
+        module.RecordDeath(dragoon);
+        Assert.False(HasGauge(Hit(100, 62, 6)));
+    }
+
     [Fact]
     public void PersonalSnapshotModifiersStackMultiplicatively()
     {
@@ -310,7 +365,7 @@ public sealed class PersonalDamageModifierPolicyTests
         module.ObserveStatus(PeriodicApplication([
             Status(0x748),
             Status(0x77A),
-            Status(0xF04),
+            Status(GcdPersonalBuff.LifeOfTheDragon),
         ]));
         module.ObserveStatus(PeriodicApplication([], ReferenceDealer, 0x501));
 

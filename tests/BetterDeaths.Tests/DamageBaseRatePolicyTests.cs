@@ -23,9 +23,10 @@ public sealed class DamageBaseRatePolicyTests
     }
 
     [Theory]
-    [InlineData(95, 0.35, 0.35)]
+    [InlineData(95, 0.35, 0.351)]
     [InlineData(145, 0.15, 0.145)]
-    [InlineData(145, 0.40, 0.40)]
+    [InlineData(145, 0.40, 0.401)]
+    [InlineData(123, 0.38, 0.379)]
     public void CriticalSnapshotByteResolvesToNearestWrappedRate(
         byte lowByte,
         double expected,
@@ -35,5 +36,20 @@ public sealed class DamageBaseRatePolicyTests
             resolved,
             DamageBaseRatePolicy.ResolveCriticalLowByte(lowByte, expected),
             6);
+    }
+
+    [Theory]
+    [InlineData(5, 0.1299989976946978, 0.005)]
+    [InlineData(5, 0.13, 0.005)]
+    [InlineData(5, 0.13000100775975007, 0.260)]
+    [InlineData(205, 0.3311111111111111, 0.460)]
+    [InlineData(145, 0.27, 0.400)]
+    [InlineData(250, 1.0, 0.760)]
+    public void PersonalPeriodicCriticalSnapshotAdvancesAtItsObservedThreshold(
+        byte lowByte,
+        double expected,
+        double resolved)
+    {
+        Assert.Equal(resolved, DamageBaseRatePolicy.ResolveCompatibilityCriticalRate(lowByte, expected), 8);
     }
 }

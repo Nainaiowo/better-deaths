@@ -3170,6 +3170,7 @@ public sealed partial class Plugin
     {
         try
         {
+            ObserveBattleLogDamageStatus(message);
             CaptureCombatLogMessage(message);
         }
         catch (Exception ex)

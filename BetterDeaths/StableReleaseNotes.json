@@ -1,5 +1,33 @@
 [
   {
+    "Version": "1.0.0.83",
+    "Sections": [
+      {
+        "Title": "DPS and rDPS",
+        "Bullets": [
+          { "Text": "When your usual meter is offline or waiting on a patch, you can follow the pull in Better Deaths. The live meter and saved encounter preview now show personal DPS alongside rDPS, which credits the extra damage from a raid buff to the player who provided it.", "Highlight": true },
+          { "Text": "Hover over rDPS to see how much damage your buffs gave the party and how much you gained from theirs. The default layout includes rDPS. For a custom layout, open HUD > DPS Meter and select the + beside rDPS under Available columns." },
+          { "Text": "Improved how the meter credits overlapping raid buffs, critical hits, and direct hits. When several players’ damage-over-time effects tick together, the meter uses the buffs recorded for each effect to split the damage. In a five-pull development test, the total error in those splits fell by 99.38%." },
+          { "Text": "Across 12 replayed pulls, combined player damage was 0.0132% above the reference total. Across 32 pulls compared over the same fight durations, 252 of 256 player rDPS results (98.44%) were within 1% of the reference. The median absolute difference was 0.039%. All four results outside 1% came from one 18-second pull." }
+        ]
+      },
+      {
+        "Title": "Replay",
+        "Bullets": [
+          { "Text": "Play/Pause, the clock, playback speed, and the timeline stay at the bottom of the viewer while you scroll. Choose Fit to width below the arena to use the full width of the viewer, or drag a corner to save a size you like.", "Highlight": true },
+          { "Text": "Hover over the timeline to preview a time, click to jump there, or hold Shift while dragging for 10× finer control. Death markers now sit above the track. Click a skull to watch the 30-second lead-up, or scrub directly beneath it to choose your own moment." }
+        ]
+      },
+      {
+        "Title": "Help and diagnostics",
+        "Bullets": [
+          { "Text": "Help search and navigation now point directly to GCD Timeline and GCD History. The meter and replay guides cover the new controls." },
+          { "Text": "The Debug tab has an optional local recording for checking who got credit for each damage-over-time tick and which buffs counted." }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.82",
     "Sections": [
       {

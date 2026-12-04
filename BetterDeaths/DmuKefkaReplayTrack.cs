@@ -76,7 +76,7 @@ internal sealed class DmuKefkaReplayTrack
                 }
             }
             else if (m is { RawEventId: 0x4C38, RawEventKind: "object" } or
-                { RawEventId: 47868, RawEventKind: "dmu-p3-nothingness" })
+            { RawEventId: 47868, RawEventKind: "dmu-p3-nothingness" })
             {
                 wallStart = MathF.Min(wallStart, t);
                 wallEnd = MathF.Max(wallEnd, t);

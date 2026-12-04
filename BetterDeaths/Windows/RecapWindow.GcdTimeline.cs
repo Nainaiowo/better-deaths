@@ -290,8 +290,13 @@ public sealed partial class RecapWindow
             if (drewIcon && outcome == GcdOutcome.Interrupted)
                 Line(pos, pos + new Vector2(size), ImGui.GetColorU32(DamageColor), 2);
             if (drewIcon && HoverIcon(pos, size))
-                ShowGcdTooltip(hud, name + (outcome switch { GcdOutcome.Casting => " (casting)", GcdOutcome.Interrupted => " (interrupted)",
-                    GcdOutcome.Unconfirmed => " (unconfirmed)", _ => weave ? " (weave)" : " (GCD)" }) +
+                ShowGcdTooltip(hud, name + (outcome switch
+                {
+                    GcdOutcome.Casting => " (casting)",
+                    GcdOutcome.Interrupted => " (interrupted)",
+                    GcdOutcome.Unconfirmed => " (unconfirmed)",
+                    _ => weave ? " (weave)" : " (GCD)"
+                }) +
                     (healing && outcome == GcdOutcome.Confirmed ? "\nIncreased healing or shielding" : ""));
         }
     }

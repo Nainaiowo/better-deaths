@@ -34,6 +34,7 @@ internal sealed class DamageParsingModule
     private DateTime? encounterBoundaryAtUtc;
     private DateTime? latestPreEncounterActivityAtUtc;
     private bool combatActive;
+    private uint encounterTerritoryId;
     private bool usesExplicitCombatLifecycle;
     private bool preserveCombatContext;
     private int activitySegmentId;
@@ -57,6 +58,18 @@ internal sealed class DamageParsingModule
     public Action<Exception>? LiveSnapshotFailed { get; set; }
 
     public Action<IReadOnlyList<ParsedDamageEvent>>? PeriodicEventsResolved { get; set; }
+    internal PeriodicEvidenceWatcher? Evidence => periodicDamageTracker.Evidence;
+
+    internal void AttachEvidence(PeriodicEvidenceWatcher? watcher)
+    {
+        lock (syncRoot)
+        {
+            periodicDamageTracker.Evidence = watcher;
+            effectiveDamageResolver.Evidence = watcher;
+            if (startedAtUtc is { } start) periodicDamageTracker.BeginEvidence(start, enabledMidPull: true);
+            else if (combatActive) periodicDamageTracker.BeginEvidence(DateTime.UtcNow, enabledMidPull: true);
+        }
+    }
     public bool RequireKnownPlayerForAutomaticStart { get; init; }
 
     public (bool HasEncounter, DateTime? LatestDamageAtUtc) GetEncounterActivity()
@@ -72,6 +85,15 @@ internal sealed class DamageParsingModule
         lock (syncRoot)
         {
             return encounterPlayers.Contains(entityId);
+        }
+    }
+
+    public void ObserveBattleLogDot(uint targetId, uint statusId, DateTime capturedAtUtc)
+    {
+        lock (syncRoot)
+        {
+            Evidence?.Record("BattleLog", capturedAtUtc, new { TargetId = targetId, StatusId = statusId });
+            periodicDamageTracker.ObserveBattleLogDot(targetId, statusId, capturedAtUtc);
         }
     }
 
@@ -102,6 +124,55 @@ internal sealed class DamageParsingModule
         lock (syncRoot)
         {
             packet = NormalizeActors(packet);
+            Evidence?.Record("Action", packet.SeenAtUtc, new
+            {
+                packet.PacketSequence,
+                packet.ActionSequence,
+                packet.ActionId,
+                SourceId = packet.Source.EntityId,
+                packet.Source.ClassJobId,
+                packet.Source.Level,
+                SourceOwnerId = packet.SourceOwner?.EntityId,
+                packet.Source.IsPlayer,
+                packet.Source.IsPet,
+                packet.Source.IsLimitBreak,
+                packet.Source.IsPartyMember,
+                SourceBaseId = packet.Source.BaseId,
+                packet.SourceOwner,
+                packet.ActionCategoryId,
+                packet.IsAutoAttack,
+                packet.ActionType,
+                packet.SpellId,
+                packet.AnimationVariation,
+                packet.AnimationTargetEntityId,
+                packet.HasDamageConfirmations,
+                packet.SecondaryTargetPotencyMultiplier,
+                packet.CapturedAtUtc,
+                packet.DirectPotency,
+                packet.ComboPotency,
+                packet.HealingPotency,
+                packet.CanCalibratePotency,
+                packet.SourceBaseRates,
+                packet.HasSourceStatusSnapshot,
+                packet.SourceSequence,
+                SourceBuffs = PeriodicEvidenceWatcher.Buffs(packet.SourceStatuses),
+                Targets = packet.Targets.Select(t => new
+                {
+                    TargetId = t.Target.EntityId,
+                    TargetBaseId = t.Target.BaseId,
+                    t.Target.IsPlayer,
+                    t.Target.ClassJobId,
+                    t.Target.Level,
+                    t.Target.OwnerEntityId,
+                    t.Target.IsPet,
+                    t.Target.IsPartyMember,
+                    t.TargetHp,
+                    t.TargetIndex,
+                    t.HasTargetStatusSnapshot,
+                    t.Effects,
+                    TargetBuffs = PeriodicEvidenceWatcher.Buffs(t.TargetStatuses),
+                }).ToArray(),
+            });
             usesExplicitCombatLifecycle |= !allowAutomaticEncounterStart;
             FlushPendingPeriodicTicksCore(packet.SeenAtUtc, force: false);
             PrunePreEncounterState(packet.SeenAtUtc);
@@ -121,6 +192,9 @@ internal sealed class DamageParsingModule
             var parsed = unseen
                 .Select(periodicDamageTracker.ResolveReactiveDamage)
                 .Select(raidBuffTracker.ApplyFallback)
+                .Select(periodicDamageTracker.ResolveQueenRaidBuffs)
+                .Select(raidBuffTracker.ApplyQueenOwnerBuffs)
+                .Select(periodicDamageTracker.AttachJobSnapshot)
                 .Select(ApplyMeterEligibility)
                 .ToList();
             periodicDamageTracker.ObserveActionCalibration(packet, parsed);
@@ -164,12 +238,30 @@ internal sealed class DamageParsingModule
         }
     }
 
+    public void ObserveNastrondReadyRemoval(uint actorId, DateTime seenAtUtc)
+    {
+        lock (syncRoot)
+            periodicDamageTracker.EndDragonReadiness(actorId, seenAtUtc);
+    }
+
     public bool ObserveStatusTiming(DamageStatusTimingUpdate update)
     {
         lock (syncRoot)
         {
             FlushPendingPeriodicTicksCore(update.SeenAtUtc, force: false);
-            return periodicDamageTracker.ObserveStatusTiming(update);
+            var accepted = periodicDamageTracker.ObserveStatusTiming(update);
+            Evidence?.Record("StatusTiming", update.SeenAtUtc, new
+            {
+                TargetId = update.TargetEntityId,
+                SourceId = update.Status.Source.EntityId,
+                update.Status.StatusId,
+                update.Slot,
+                update.Status.Parameter,
+                update.Status.RemainingTime,
+                update.MissingInformation,
+                Accepted = accepted,
+            });
+            return accepted;
         }
     }
 
@@ -200,11 +292,13 @@ internal sealed class DamageParsingModule
         lock (syncRoot)
         {
             tick = NormalizeActors(tick);
+            Evidence?.Tick(tick);
             usesExplicitCombatLifecycle |= !allowAutomaticEncounterStart;
             FlushPendingPeriodicTicksCore(tick.SeenAtUtc, force: false);
             PrunePreEncounterState(tick.SeenAtUtc);
             if (tick.Amount == 0)
             {
+                Evidence?.Result(tick, []);
                 return [];
             }
 
@@ -227,6 +321,7 @@ internal sealed class DamageParsingModule
     {
         lock (syncRoot)
         {
+            periodicDamageTracker.EndDragonGauge(actor.EntityId);
             if (startedAtUtc is null)
             {
                 return;
@@ -264,16 +359,18 @@ internal sealed class DamageParsingModule
         }
     }
 
-    public void SetCombatActive(bool active, DateTime seenAtUtc)
+    public void SetCombatActive(bool active, DateTime seenAtUtc, uint territoryId = 0)
     {
         lock (syncRoot)
         {
             usesExplicitCombatLifecycle = true;
             if (active)
             {
+                if (encounterTerritoryId == 0) encounterTerritoryId = territoryId;
                 PrunePreEncounterState(seenAtUtc);
                 if (!combatActive)
                 {
+                    periodicDamageTracker.BeginEvidence(seenAtUtc);
                     cachedCurrentEncounterTimeBucket = -1;
                     activitySegmentId++;
                 }
@@ -397,6 +494,7 @@ internal sealed class DamageParsingModule
         lock (syncRoot)
         {
             FlushPendingPeriodicTicksCore(endedAtUtc, force: true);
+            Evidence?.End(endedAtUtc, reason, events);
             if (startedAtUtc is null || latestEventAtUtc is null)
             {
                 ClearCurrentEncounter();
@@ -419,6 +517,7 @@ internal sealed class DamageParsingModule
         {
             // Flush while callbacks and game-state capture still belong to this pull.
             FlushPendingPeriodicTicksCore(endedAtUtc, force: true);
+            Evidence?.End(endedAtUtc, reason, events);
             var detached = startedAtUtc is not null && latestEventAtUtc is { } effectiveEnd
                 ? new DetachedEncounter(encounterGeneration, CaptureSnapshotInput(effectiveEnd, effectiveEnd, reason))
                 : null;
@@ -480,6 +579,7 @@ internal sealed class DamageParsingModule
         return new DamageEncounterSnapshot(startedAtUtc!.Value, snapshotAtUtc, endedAtUtc, reason,
             0, packetCount, duplicateEventCount, events.ToArray(), sourceSnapshots, targetSnapshots)
         {
+            RaidTerritoryId = encounterTerritoryId,
             MeterStartedAtUtc = meterStartedAtUtc,
             MeterSnapshotAtUtc = latestMeterDamageAtUtc,
             MeterEndedAtUtc = endedAtUtc is null ? null : latestMeterDamageAtUtc,
@@ -489,20 +589,26 @@ internal sealed class DamageParsingModule
     private static DamageEncounterSnapshot CompleteSnapshot(
         DamageEncounterSnapshot input, bool includeEvents, bool includeDiagnostics)
     {
-        var events = input.Events;
-        IReadOnlyList<ParsedDamageEvent> snapshotEvents = includeEvents
-            ? events
-                .OrderBy(entry => entry.SeenAtUtc)
-                .ThenBy(entry => entry.PacketSequence)
-                .ThenBy(entry => entry.TargetIndex)
-                .ThenBy(entry => entry.EffectIndex)
-                .ToList()
-            : [];
         var sourceSnapshots = input.Sources.ToList();
         var (raidAdjustments, meterRaidAdjustments, raidDiagnostics) =
-            RaidDamageCalculator.CalculateBoth(events, sourceSnapshots, includeDiagnostics);
+            RaidDamageCalculator.CalculateSnapshot(input.Events, sourceSnapshots, includeDiagnostics, out var events, territoryId: input.RaidTerritoryId);
+        IReadOnlyList<ParsedDamageEvent> snapshotEvents = includeEvents ? events : [];
+        var landingCorrections = events
+            .Where(entry => (entry.RawRaidAmount != entry.RawMeterAmount || entry.ExcludedFromPersonalMeter) &&
+                entry.MeterEligibility != DamageMeterEligibility.FriendlyTarget)
+            .GroupBy(entry => RaidDamageCalculator.GetActorKey(entry.AttributedSource ?? entry.Source))
+            .ToDictionary(group => group.Key, group => (Landed: group.Sum(entry => entry.RawRaidAmount -
+                (entry.ExcludedFromPersonalMeter ? 0 : entry.RawMeterAmount)),
+                Effective: group.Where(entry => entry.ExcludedFromPersonalMeter).Sum(entry => entry.EffectiveMeterAmount)));
+        var excludedDamage = events.Where(entry =>
+                RaidDamageCalculator.IsExcludedTarget(input.RaidTerritoryId, entry.Target) &&
+                entry.Outcome == DamageEventOutcome.Damage && entry.MeterEligibility != DamageMeterEligibility.FriendlyTarget)
+            .GroupBy(entry => RaidDamageCalculator.GetActorKey(entry.AttributedSource ?? entry.Source))
+            .ToDictionary(group => group.Key,
+                group => (Raw: group.Sum(entry => entry.RawRaidAmount), Effective: group.Sum(entry => entry.EffectiveMeterAmount)));
         sourceSnapshots = sourceSnapshots
-            .Select(source => ApplyRaidAdjustment(source, raidAdjustments, meterRaidAdjustments))
+            .Select(source => ApplyRaidAdjustment(source, raidAdjustments, meterRaidAdjustments, landingCorrections,
+                excludedDamage.GetValueOrDefault(RaidDamageCalculator.GetActorKey(source.Source))))
             .ToList();
         foreach (var adjustment in raidAdjustments.Values.Where(adjustment =>
                      sourceSnapshots.All(source =>
@@ -547,7 +653,7 @@ internal sealed class DamageParsingModule
                 (damageEvent.Amount > 0 || damageEvent.RawMeterAmount > 0))
             .ToList();
         var eligibleEvents = damagingEvents
-            .Where(damageEvent => damageEvent.MeterEligibility == DamageMeterEligibility.Eligible)
+            .Where(damageEvent => damageEvent.MeterEligibility == DamageMeterEligibility.Eligible && !damageEvent.ExcludedFromPersonalMeter)
             .ToList();
         var resolution = eligibleEvents
             .GroupBy(damageEvent => damageEvent.ResolutionQuality)
@@ -592,6 +698,7 @@ internal sealed class DamageParsingModule
                 group.Sum(damageEvent => (double)damageEvent.Amount),
                 group.Sum(damageEvent => damageEvent.EffectiveMeterAmount))
             {
+                RecoveredFromTargetStatusCount = group.Count(hit => hit.RecoveredFromTargetStatus),
                 IndependentEstimates = group
                     .GroupBy(damageEvent => damageEvent.SimulatedPeriodicAmount is not null
                         ? null : damageEvent.PeriodicEstimateUnavailableReason ?? "Unavailable in captured data")
@@ -683,20 +790,32 @@ internal sealed class DamageParsingModule
             periodicTicks)
         {
             Targets = targetDiagnostics,
+            UnassignedTargetEffects = damageEvents.Where(hit => hit.UnassignedTargetEffects is not null)
+                .SelectMany(hit => hit.UnassignedTargetEffects!.Select(effect =>
+                    (TargetId: hit.Target.EntityId, effect.SourceId, effect.StatusId, hit.SeenAtUtc)))
+                .GroupBy(row => (row.TargetId, row.SourceId, row.StatusId))
+                .Select(group => new UnassignedPeriodicStatusDiagnostic(group.Key.TargetId, group.Key.SourceId,
+                    group.Key.StatusId, group.Count(), group.Min(row => row.SeenAtUtc), group.Max(row => row.SeenAtUtc)))
+                .ToList(),
         };
     }
 
     private static DamageSourceSummary ApplyRaidAdjustment(
         DamageSourceSummary source,
         IReadOnlyDictionary<string, RaidDamageAdjustment> adjustments,
-        IReadOnlyDictionary<string, RaidDamageAdjustment> meterAdjustments)
+        IReadOnlyDictionary<string, RaidDamageAdjustment> meterAdjustments,
+        IReadOnlyDictionary<string, (double Landed, double Effective)> landingCorrections,
+        (double Raw, double Effective) excluded)
     {
         var actorKey = RaidDamageCalculator.GetActorKey(source.Source);
         adjustments.TryGetValue(actorKey, out var adjustment);
         meterAdjustments.TryGetValue(actorKey, out var meterAdjustment);
 
+        var correction = landingCorrections.GetValueOrDefault(actorKey);
+        var landed = source.ObservedMeterDamage + correction.Landed - excluded.Raw;
         return source with
         {
+            LandedDamage = landed,
             ExternalBuffDamageReceived = adjustment?.ExternalBuffDamageReceived ?? 0.0,
             RaidBuffDamageGiven = adjustment?.RaidBuffDamageGiven ?? 0.0,
             SingleTargetBuffDamageReceived = adjustment?.SingleTargetBuffDamageReceived ?? 0.0,
@@ -705,11 +824,11 @@ internal sealed class DamageParsingModule
             MeterSingleTargetBuffDamageReceived = meterAdjustment?.SingleTargetBuffDamageReceived ?? 0.0,
             RaidAdjustedDamage = Math.Max(
                 0.0,
-                source.ObservedMeterDamage - (adjustment?.ExternalBuffDamageReceived ?? 0.0) +
+                landed - (adjustment?.ExternalBuffDamageReceived ?? 0.0) +
                 (adjustment?.RaidBuffDamageGiven ?? 0.0)),
             MeterRaidAdjustedDamage = Math.Max(
                 0.0,
-                source.EffectiveMeterDamage - (meterAdjustment?.ExternalBuffDamageReceived ?? 0.0) +
+                source.EffectiveMeterDamage + correction.Effective - excluded.Effective - (meterAdjustment?.ExternalBuffDamageReceived ?? 0.0) +
                 (meterAdjustment?.RaidBuffDamageGiven ?? 0.0)),
         };
     }
@@ -768,6 +887,7 @@ internal sealed class DamageParsingModule
         stagedDamageBatches.Clear();
         effectiveDamageResolver.Clear();
         startedAtUtc = null;
+        encounterTerritoryId = 0;
         latestEventAtUtc = null;
         meterStartedAtUtc = null;
         latestMeterDamageAtUtc = null;
@@ -801,7 +921,8 @@ internal sealed class DamageParsingModule
 
         var ready = pendingPeriodicTicks
             .Where(entry => force ||
-                nowUtc - entry.Tick.SeenAtUtc >= DeferredPeriodicTickDelay)
+                nowUtc - entry.Tick.SeenAtUtc >= DeferredPeriodicTickDelay &&
+                !periodicDamageTracker.IsWaitingForBattleLog(entry.Tick, nowUtc))
             .OrderBy(entry => entry.Tick.SeenAtUtc)
             .ThenBy(entry => entry.Tick.PacketSequence)
             .ToList();
@@ -832,20 +953,30 @@ internal sealed class DamageParsingModule
 
     private IReadOnlyList<ParsedDamageEvent> ProcessPeriodicTickCore(PendingPeriodicTick entry)
     {
-        // Target DoTs already carry their application-time effects. Ground ticks
-        // keep their existing live-status fallback.
+        // Combined ticks already have an application snapshot. Source-specific
+        // ticks can still need the fallback when no matching cast was captured.
         var parsed = periodicDamageTracker.Process(entry.Tick)
             .Select(damageEvent => entry.Tick.StatusId != 0 ? raidBuffTracker.ApplyFallback(damageEvent) : damageEvent)
             .ToList();
         if (parsed.Count == 0)
         {
+            Evidence?.Result(entry.Tick, parsed);
             return parsed;
         }
 
+        if (entry.Tick.StatusId == 0 && entry.Tick.TargetEffects.Count > 0)
+        {
+            var unassigned = entry.Tick.TargetEffects.Where(effect => effect.RemainingTime > 0 && effect.SourceId != 0 &&
+                !parsed.Any(hit => hit.Source.EntityId == effect.SourceId && hit.StatusId == effect.StatusId))
+                .DistinctBy(effect => (effect.StatusId, effect.SourceId)).ToArray();
+            if (unassigned.Length > 0)
+                parsed[0] = parsed[0] with { UnassignedTargetEffects = unassigned };
+        }
         parsed = effectiveDamageResolver.ResolvePeriodic(entry.Tick, parsed)
             .Select(ApplyMeterEligibility)
             .ToList();
         RecordParsedEvents(parsed, 1, entry.AllowAutomaticEncounterStart);
+        Evidence?.Result(entry.Tick, parsed);
         PeriodicEventsResolved?.Invoke(parsed);
         return parsed;
     }
@@ -853,6 +984,7 @@ internal sealed class DamageParsingModule
     private void ObserveStatusCore(DamageStatusApplication application, bool observeSnapshots = true)
     {
         var capturedApplication = application;
+        Evidence?.Status(application);
         if (observeSnapshots)
             raidBuffTracker.ObserveSnapshots(capturedApplication);
         application = raidBuffTracker.ApplyFallback(application);
@@ -1000,11 +1132,13 @@ internal sealed class DamageParsingModule
         {
             if (!eventIds.Add(damageEvent.EventId))
             {
+                if (damageEvent.IsPeriodic) Evidence?.Record("MeterEvent", damageEvent.SeenAtUtc, new { damageEvent.EventId, damageEvent.PacketSequence, Decision = "Duplicate" });
                 duplicateEventCount++;
                 mutationRevision++;
                 continue;
             }
 
+            if (startedAtUtc is null) periodicDamageTracker.BeginEvidence(damageEvent.SeenAtUtc);
             startedAtUtc = startedAtUtc is null || damageEvent.SeenAtUtc < startedAtUtc
                 ? damageEvent.SeenAtUtc
                 : startedAtUtc;
@@ -1013,6 +1147,15 @@ internal sealed class DamageParsingModule
                 : latestEventAtUtc;
             eventIndices[damageEvent.EventId] = events.Count;
             events.Add(damageEvent);
+            if (damageEvent.IsPeriodic) Evidence?.Record("MeterEvent", damageEvent.SeenAtUtc, new
+            {
+                damageEvent.EventId,
+                damageEvent.PacketSequence,
+                Decision = "Recorded",
+                damageEvent.MeterEligibility,
+                damageEvent.EffectiveMeterAmount,
+                damageEvent.ExcludedFromPersonalMeter,
+            });
 
             var attributedSource = damageEvent.AttributedSource ?? damageEvent.Source;
             if (damageEvent.Outcome == DamageEventOutcome.Damage)
@@ -1105,6 +1248,14 @@ internal sealed class DamageParsingModule
                 var previous = events[index];
                 replacement = replacement with { MeterEligibility = previous.MeterEligibility };
                 events[index] = replacement;
+                if (replacement.IsPeriodic) Evidence?.Record("MeterEvent", replacement.SeenAtUtc, new
+                {
+                    replacement.EventId,
+                    replacement.PacketSequence,
+                    Decision = "Corrected",
+                    Previous = previous.EffectiveMeterAmount,
+                    replacement.EffectiveMeterAmount,
+                });
                 var attributedSource = previous.AttributedSource ?? previous.Source;
                 if (sources.TryGetValue(GetActorKey(attributedSource), out var source))
                 {
@@ -1428,6 +1579,15 @@ internal sealed class DamageParsingModule
 
         public void Add(ParsedDamageEvent damageEvent, bool isMeterEligible, int activitySegmentId)
         {
+            if (damageEvent.Outcome == DamageEventOutcome.Damage)
+            {
+                totalDamage += damageEvent.Amount;
+                periodicDamage += damageEvent.IsPeriodic ? damageEvent.Amount : 0;
+                estimatedDamage += damageEvent.AttributionQuality == DamageAttributionQuality.Estimated ? damageEvent.Amount : 0;
+                unattributedDamage += damageEvent.AttributionQuality == DamageAttributionQuality.Unattributed ? damageEvent.Amount : 0;
+            }
+            if (damageEvent.ExcludedFromPersonalMeter)
+                return;
             swings++;
             if (isMeterEligible)
             {
@@ -1439,17 +1599,9 @@ internal sealed class DamageParsingModule
             switch (damageEvent.Outcome)
             {
                 case DamageEventOutcome.Damage:
-                    totalDamage += damageEvent.Amount;
                     rawMeterDamage += isMeterEligible ? damageEvent.RawMeterAmount : 0.0;
                     meterDamage += isMeterEligible ? damageEvent.EffectiveMeterAmount : 0.0;
-                    periodicDamage += damageEvent.IsPeriodic ? damageEvent.Amount : 0;
                     periodicHits += damageEvent.IsPeriodic ? 1 : 0;
-                    estimatedDamage += damageEvent.AttributionQuality == DamageAttributionQuality.Estimated
-                        ? damageEvent.Amount
-                        : 0;
-                    unattributedDamage += damageEvent.AttributionQuality == DamageAttributionQuality.Unattributed
-                        ? damageEvent.Amount
-                        : 0;
                     hits++;
                     criticalHits += damageEvent.Critical ? 1 : 0;
                     directHits += damageEvent.DirectHit ? 1 : 0;

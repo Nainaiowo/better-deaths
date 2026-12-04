@@ -36,7 +36,7 @@ function Get-DownloadCountSnapshot {
         }
     }
 
-    $manifest = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
+    $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $ManifestPath | ConvertFrom-Json
     $hasDownloadCount = $manifest.PSObject.Properties.Name -contains "DownloadCount"
     if (-not $hasDownloadCount) {
         return [pscustomobject]@{
@@ -115,7 +115,7 @@ function Sync-PackageMetadata {
         return
     }
 
-    $manifest = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
+    $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $ManifestPath | ConvertFrom-Json
     $hasDownloadCount = $manifest.PSObject.Properties.Name -contains "DownloadCount"
     if ($ExpectedSnapshot.HasDownloadCount) {
         if ($hasDownloadCount) {
@@ -167,7 +167,7 @@ function Assert-JsonPropertyEquals {
         throw "Required manifest does not exist: $ManifestPath"
     }
 
-    $manifest = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
+    $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $ManifestPath | ConvertFrom-Json
     $property = $manifest.PSObject.Properties[$PropertyName]
     if ($null -eq $property) {
         throw "Manifest is missing required property ${PropertyName}: $ManifestPath"
@@ -203,6 +203,7 @@ function Assert-ExactPackageFiles {
         [System.IO.Path]::DirectorySeparatorChar,
         [System.IO.Path]::AltDirectorySeparatorChar)
     $expectedFiles = @(
+        "BetterDeaths.Calculations.dll",
         "$ExpectedAssemblyName.deps.json",
         "$ExpectedAssemblyName.dll",
         "$ExpectedAssemblyName.json",

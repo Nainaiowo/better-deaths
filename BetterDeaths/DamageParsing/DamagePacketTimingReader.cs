@@ -63,17 +63,27 @@ internal static class DamagePacketTimingReader
         else if (BinaryPrimitives.ReadUInt32LittleEndian(elementHeader[8..]) != destination)
             rejection = DamagePacketTimingRejection.DestinationMismatch;
         else
-        {
-            var valid = ServerFrameTimestampPolicy.TryConvert(BinaryPrimitives.ReadUInt64LittleEndian(frameHeader[16..]),
-                receivedAtUtc, out time, out var timestampRejection);
-            rejection = timestampRejection switch
-            {
-                ServerFrameTimestampRejection.None => DamagePacketTimingRejection.None,
-                ServerFrameTimestampRejection.InvalidUnixMilliseconds => DamagePacketTimingRejection.InvalidUnixTimestamp,
-                _ => DamagePacketTimingRejection.TimestampOutsideReceiptWindow,
-            };
-            return valid;
-        }
+            return TryReadDelivery(ipcLength, BinaryPrimitives.ReadUInt64LittleEndian(frameHeader[16..]),
+                receivedAtUtc, out time, out rejection);
         return false;
+    }
+
+    internal static bool TryReadDelivery(ulong ipcLength, ulong frameUnixMilliseconds, DateTime receivedAtUtc,
+        out DateTime time, out DamagePacketTimingRejection rejection)
+    {
+        if (ipcLength is < 16 or > 65536)
+        {
+            time = default;
+            rejection = DamagePacketTimingRejection.IpcLengthOutOfRange;
+            return false;
+        }
+        var valid = ServerFrameTimestampPolicy.TryConvert(frameUnixMilliseconds, receivedAtUtc, out time, out var reason);
+        rejection = reason switch
+        {
+            ServerFrameTimestampRejection.None => DamagePacketTimingRejection.None,
+            ServerFrameTimestampRejection.InvalidUnixMilliseconds => DamagePacketTimingRejection.InvalidUnixTimestamp,
+            _ => DamagePacketTimingRejection.TimestampOutsideReceiptWindow,
+        };
+        return valid;
     }
 }
