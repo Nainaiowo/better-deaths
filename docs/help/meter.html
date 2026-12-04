@@ -89,6 +89,7 @@
           <div class="setting-row"><strong>Name</strong><span>The job icon and player name share one column. Name Redaction replaces every captured player's name with a numbered Player label, including nearby players and alliance members. It also applies to hover text and saved-encounter previews.</span></div>
           <div class="setting-row"><strong>Damage</strong><span>The player's recorded damage total for the encounter.</span></div>
           <div class="setting-row"><strong>DPS</strong><span>Recorded damage divided by the captured encounter duration. Players are ordered by damage contribution over that shared duration.</span></div>
+          <div class="setting-row"><strong>rDPS</strong><span>Credits the extra damage from raid buffs to the player who supplied them. Hover over a player’s rDPS to see how much damage their buffs gave and how much they received.</span></div>
           <div class="setting-row"><strong>Damage %</strong><span>The player's percentage of the total damage shown in the meter.</span></div>
         </div>
         <p>The arrow beside a player expands an ability breakdown. The meter includes nearby capturable players, not just your party, including players from other alliance parties. It cannot display events the game has not made available to your client.</p>
@@ -151,15 +152,15 @@
         </div>
       </section>
 
-      <section id="meter-values" class="guide-section searchable" data-search-title="Understanding DPS Meter values" data-search-keywords="personal dps duration damage timing rounding dots estimates rdps adps ndps unavailable comparison">
+      <section id="meter-values" class="guide-section searchable" data-search-title="Understanding DPS Meter values" data-search-keywords="personal dps duration damage timing rounding dots estimates rdps raid buff credit comparison">
         <div class="section-heading">
           <p class="eyebrow">Reading the numbers</p>
           <h2>Compare the same encounter and duration</h2>
         </div>
         <p>DPS depends on both the damage total and the duration. A longer measured encounter can show lower DPS even when the damage total is identical. Compare the same fight, player, metric, and time window before treating a difference as missing damage.</p>
         <div class="caution-note" role="note">
-          <strong>Personal DPS, not raid-buff-adjusted DPS</strong>
-          <p>The visible DPS column reports personal damage over the encounter duration. <strong>rDPS</strong>, <strong>aDPS</strong>, and <strong>nDPS</strong> are currently unavailable widget columns.</p>
+          <strong>Comparing DPS and rDPS</strong>
+          <p>Both columns use the encounter duration. If <strong>rDPS</strong> is missing from your saved layout, select its <strong>+</strong> under Available columns. It appears on player rows in the floating widget and the encounter preview.</p>
         </div>
         <p>Displayed numbers are rounded. Some damage-over-time values require estimation, and incomplete captured information can affect totals. Concise display changes how numbers are presented, not the underlying encounter data.</p>
       </section>
