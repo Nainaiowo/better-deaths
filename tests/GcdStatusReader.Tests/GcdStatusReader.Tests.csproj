@@ -16,6 +16,6 @@
     <Reference Include="Dalamud" HintPath="$(DalamudDir)/Dalamud.dll" />
     <Reference Include="FFXIVClientStructs" HintPath="$(DalamudDir)/FFXIVClientStructs.dll" />
     <Reference Include="InteropGenerator.Runtime" HintPath="$(DalamudDir)/InteropGenerator.Runtime.dll" />
-    <Compile Include="../../BetterDeaths/GcdStatusReader.cs;../../BetterDeaths/GcdBuffHistory.cs;../../BetterDeaths/GcdPersonalBuff.cs;../../BetterDeaths/ActionEffectKind.cs" />
+    <Compile Include="../../BetterDeaths/GcdStatusReader.cs;../../BetterDeaths/GcdBuffHistory.cs;../../BetterDeaths/GcdPersonalBuff.cs;../../BetterDeaths/GcdHealingRules.cs;../../BetterDeaths/GcdPetAction.cs;../../BetterDeaths/ActionEffectKind.cs" />
   </ItemGroup>
 </Project>

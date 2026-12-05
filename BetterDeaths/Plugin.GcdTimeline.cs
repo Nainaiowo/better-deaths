@@ -18,6 +18,49 @@ public sealed partial class Plugin
     private GcdClipTracker? gcdClips;
     internal IReadOnlyList<GcdClip> GcdClips => gcdClips?.Clips ?? Array.Empty<GcdClip>();
 
+    private unsafe void RecordPetAction(uint source, Character* actor, ActionEffectHandler.Header* header,
+        ActionEffectHandler.TargetEffects* effects, GameObjectId* targets)
+    {
+        if (actor == null || actor->EntityId != source)
+        {
+            if (ObjectTable.SearchByEntityId(source) is not IBattleNpc npc || npc.EntityId != source) return;
+            actor = (Character*)npc.Address;
+        }
+        if (actor == null || actor->EntityId != source || !GcdHistory.Tracks(actor->OwnerId) ||
+            actor->ObjectKind != FFXIVClientStructs.FFXIV.Client.Game.Object.ObjectKind.BattleNpc) return;
+        var classifiedPet = (BattleNpcSubKind)actor->SubKind is BattleNpcSubKind.Pet or BattleNpcSubKind.Buddy;
+        var action = header->ActionId;
+        if (!GcdHistory.TracksPet(actor->OwnerId, actor->NameId, action, classifiedPet)) return;
+
+        var now = GcdTimelineHistory.Now;
+        var hits = new List<GcdPetTarget>();
+        var targetsComplete = header->NumTargets == 0 ||
+            effects != null && targets != null && header->NumTargets <= MaxActionEffectTargets;
+        bool healing = false, applied = false;
+        if (effects != null && targets != null)
+        {
+            for (var i = 0; i < Math.Min((int)header->NumTargets, MaxActionEffectTargets); i++)
+            {
+                var target = GetEntityIdFromRawTargetId(targets[i]);
+                if (target is 0 or InvalidActorEntityId) continue;
+                var impact = GcdStatusReader.ReadPetImpact(action, effects[i].Effects);
+                healing |= impact.Heal || impact.SourceHeal;
+                applied |= impact.Applied;
+                if (!impact.Damage || target == source || hits.Exists(hit => hit.Id == target)) continue;
+                var character = ObjectTable.SearchByEntityId(target) is IBattleChara battle ? (Character*)battle.Address : null;
+                var debuffs = character != null && character->EntityId == target
+                    ? GcdStatusReader.ReadPetBuffs(character->GetStatusManager(), character, true) : null;
+                hits.Add(new(target, debuffs));
+            }
+        }
+        var buffs = hits.Count > 0 ? GcdStatusReader.ReadPetBuffs(actor->GetStatusManager(), actor, false) : null;
+        var green = healing && GcdUseBorders(source, actor, action, effects, targets, header->NumTargets).Green;
+        var name = actor->NameId == 8229 ? "Living Shadow" : actor->NameString;
+        GcdHistory.FinishPet(actor->OwnerId, actor->NameId, action, now, header->GlobalSequence,
+            new(source, buffs, hits.ToArray(), targetsComplete, string.IsNullOrWhiteSpace(name) ? "Pet" : name,
+                healing, applied, green), header->SourceSequence, classifiedPet);
+    }
+
     // Snapshot before the action's own effects are applied. Never use a bystander's
     // buff or the currently selected boss as a substitute for an action target.
     private unsafe (bool Gold, bool Green, bool SplitHeal) GcdUseBorders(uint source, Character* actor, uint action,

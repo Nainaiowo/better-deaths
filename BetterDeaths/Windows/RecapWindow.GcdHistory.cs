@@ -1,7 +1,6 @@
 using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
-using Dalamud.Interface.Textures;
 
 namespace BetterDeaths.Windows;
 
@@ -123,27 +122,19 @@ public sealed partial class RecapWindow
                 draw.AddRectFilled(a, b, color);
             }
             if (!DrawStripIcon(draw, pos, s.Size, s.Icon, s.InRaidBuffs, s.InPersonalBuffs, s.InHealingBuffs,
-                    now, gold, cyan, hud)) continue;
+                    now, gold, cyan, hud, pet: s.Action.Pet != null)) continue;
             if (canHover && mouse.X >= pos.X && mouse.X < pos.X + s.Size && mouse.Y >= pos.Y && mouse.Y < pos.Y + s.Size)
-                ShowGcdTooltip(hud, s.Name + (s.Weave ? " (weave)" : " (GCD)") + (s.InRaidBuffs ? "\nDuring raid buffs" : "") +
+                ShowGcdTooltip(hud, s.Action.Pet != null ? PetTooltip(s.Action, s.Name) :
+                    s.Name + (s.Weave ? " (weave)" : " (GCD)") + (s.InRaidBuffs ? "\nDuring raid buffs" : "") +
                     (s.InPersonalBuffs ? "\nBuffed by your one-minute effect" : "") +
                     (s.InHealingBuffs ? "\nIncreased healing or shielding" : ""));
         }
     }
 
     private bool DrawStripIcon(ImDrawListPtr draw, Vector2 pos, float size, uint icon, bool raid, bool personal,
-        bool healing, double now, GcdGlow gold, GcdGlow cyan, GcdHudNode? hud)
+        bool healing, double now, GcdGlow gold, GcdGlow cyan, GcdHudNode? hud, bool pet = false)
     {
-        if (!gcdTextures.TryGetValue(icon, out var tex))
-            gcdTextures[icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(icon));
-        if (!tex.TryGetWrap(out var wrap, out var error))
-        {
-            if (error == null) hud?.Animate();
-            return false;
-        }
-        var art = GcdIconLayout.FitArtwork(wrap.Size, size);
-        var first = pos + (new Vector2(size) - art) / 2;
-        draw.AddImage(wrap.Handle, first, first + art);
+        if (!DrawGcdIcon(draw, icon, pos, size, hud, pet, gold)) return false;
         if (raid || personal || healing) hud?.Animate();
         if (healing) DrawGcdHealingEdge(draw, pos, size, now);
         if (raid) DrawGcdGlow(draw, pos.X, pos.X + size, pos.Y - 2, gold);

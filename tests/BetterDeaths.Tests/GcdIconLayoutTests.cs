@@ -37,6 +37,25 @@ public sealed class GcdIconLayoutTests
     [InlineData(48, 64, 15, 20)]
     [InlineData(40, 40, 20, 20)]
     [InlineData(0, 0, 0, 0)]
-    public void ArtworkKeepsItsAspectRatio(float w, float h, float drawnW, float drawnH) =>
-        Assert.Equal(new Vector2(drawnW, drawnH), GcdIconLayout.FitArtwork(new(w, h), 20));
+    public void ArtworkKeepsItsAspectRatio(float w, float h, float drawnW, float drawnH)
+    {
+        var art = GcdIconLayout.FitArtwork(new(w, h), Vector2.Zero, new(20));
+        Assert.Equal(new Vector2(drawnW, drawnH), art.Max - art.Min);
+    }
+
+    [Theory]
+    [InlineData(12)] [InlineData(14)] [InlineData(28)] [InlineData(29)] [InlineData(39)] [InlineData(48)]
+    public void PetIndicatorScalesWithTheActionAndStaysInsideItsArtwork(float size)
+    {
+        var pos = new Vector2(13.5f, 21);
+        var square = GcdIconLayout.FitArtwork(new(80), pos, pos + new Vector2(size));
+        Assert.Equal((pos, pos + new Vector2(size)), GcdIconLayout.FitArtwork(new(512), square.Min, square.Max));
+
+        var wide = GcdIconLayout.FitArtwork(new(80, 40), pos, pos + new Vector2(size));
+        var carrot = GcdIconLayout.FitArtwork(new(512), wide.Min, wide.Max);
+        Assert.Equal(new Vector2(size / 2), carrot.Max - carrot.Min);
+        Assert.Equal((wide.Min + wide.Max) / 2, (carrot.Min + carrot.Max) / 2);
+        Assert.Equal(wide.Min.Y, carrot.Min.Y);
+        Assert.Equal(wide.Max.Y, carrot.Max.Y);
+    }
 }

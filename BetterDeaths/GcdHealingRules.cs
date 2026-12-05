@@ -40,6 +40,7 @@ internal static class GcdHealingRules
         action is not (140 or 40 or 25867 or 3585 or 11406 or 167 // full HP, max-HP grants, copied barrier/HP, drain
             or 206 or 207 or 208 or 4247 or 4248 or 24859 or 125 or 173 or 3603 or 24287) && (kind == ActionEffectKind.Heal ||
             kind == ActionEffectKind.ApplyStatusEffectTarget && value is
+                237 or 1868 or // Choco Regen, Everlasting Flight
                 150 or 158 or 1218 or 3880 or 3903 or 3904 or // WHM
                 297 or 315 or 1220 or 1223 or 1874 or 1917 or 1918 or 3885 or // SCH
                 835 or 836 or 956 or 1879 or 1889 or 1921 or 3891 or 3892 or 3894 or // AST
@@ -47,7 +48,7 @@ internal static class GcdHealingRules
 
     internal static bool CasterIncreases(uint status, uint action, bool spell) => status switch
     {
-        317 or 791 or 1872 or 1875 or 1892 or 3898 => spell, // Illumination, Dissipation, Temperance, Neutral Sect, Philosophia
+        238 or 317 or 791 or 1872 or 1875 or 1892 or 3898 => spell, // Choco Surge, Illumination, Dissipation, Temperance, Neutral Sect, Philosophia
         2611 => action is 24284 or 24286 or 24291 or 24292 or 37034 or 24318, // Zoe
         1896 => action is 185 or 186 or 37013 or 3583 or 7434, // Recitation (not Seraphism replacements)
         815 => action == 3610, // Enhanced Benefic II

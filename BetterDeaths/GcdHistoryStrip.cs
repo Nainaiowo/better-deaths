@@ -2,7 +2,12 @@ using System;
 
 namespace BetterDeaths;
 
-internal readonly record struct GcdStripSlot(string Name, uint Icon, bool Weave, float X, float Size, float Divider, bool InRaidBuffs, bool InPersonalBuffs, bool InHealingBuffs = false);
+internal readonly record struct GcdStripSlot(string Name, uint Icon, bool Weave, float X, float Size, float Divider, GcdEvent Action)
+{
+    internal bool InRaidBuffs => Action.InRaidBuffs;
+    internal bool InPersonalBuffs => Action.InPersonalBuffs;
+    internal bool InHealingBuffs => Action.InHealingBuffs;
+}
 
 internal static class GcdHistoryStrip
 {
@@ -23,16 +28,16 @@ internal static class GcdHistoryStrip
         {
             var e = events[i];
             if (e.Outcome != GcdOutcome.Confirmed) continue;
-            var m = metadata(e.Id, e.Item);
+            var m = e.Metadata(metadata);
             if (m.Auto || m.Icon == 0) continue;
             var gap = breakSeconds > 0 && newerStart.HasValue && newerStart.Value - e.End >= breakSeconds;
             newerStart = e.Start;
-            var size = m.Weave ? weaveSize : iconSize;
+            var size = m.Weave || e.Pet != null ? weaveSize : iconSize;
             var divider = gap ? right - 3 : -1;
             if (gap) right -= 8;
             var x = right - size;
             if (x < 5) break;
-            slots[count++] = new(m.Name, m.Icon, m.Weave, x, size, divider, e.InRaidBuffs, e.InPersonalBuffs, e.InHealingBuffs);
+            slots[count++] = new(m.Name, m.Icon, e.Pet == null && m.Weave, x, size, divider, e);
             right = x - 3;
         }
         return count;

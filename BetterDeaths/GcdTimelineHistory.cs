@@ -8,7 +8,22 @@ namespace BetterDeaths;
 internal enum GcdOutcome { Casting, Confirmed, Interrupted, Unconfirmed }
 internal readonly record struct GcdEvent(uint Id, bool Item, double Start, double End, GcdOutcome Outcome,
     ushort Sequence = 0, uint Packet = 0, bool InRaidBuffs = false, bool InPersonalBuffs = false, bool InHealingBuffs = false,
-    bool SplitCasterBoost = false);
+    bool SplitCasterBoost = false, GcdPetAction? Pet = null)
+{
+    internal (string Name, uint Icon, bool Weave, bool Auto) Metadata(
+        Func<uint, bool, (string Name, uint Icon, bool Weave, bool Auto)> lookup)
+    {
+        var raw = lookup(Id, Item);
+        if (Pet == null) return raw;
+        if (string.IsNullOrWhiteSpace(raw.Name) && Pet.Targets.Length == 0 && !Pet.Healing && !Pet.AppliedStatus)
+            return default;
+        var artwork = GcdPetAction.ArtworkAction(Id);
+        var icon = artwork == Id ? raw.Icon : lookup(artwork, false).Icon;
+        var name = !string.IsNullOrWhiteSpace(raw.Name) ? raw.Name : raw.Auto ? "Auto-attack" : $"Pet action {Id}";
+        if (raw.Auto && icon is 0 or 405 or 784 or 786) icon = 101; // GeneralAction.Auto-attack
+        return (name, icon == 0 ? 405u : icon, false, false);
+    }
+}
 
 internal sealed class GcdTimelineHistory
 {
@@ -22,12 +37,18 @@ internal sealed class GcdTimelineHistory
     internal static double Now => (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
     internal bool Tracks(uint id) => id != 0 && id == Volatile.Read(ref actor);
 
+    private double lastPetAction = double.NegativeInfinity;
+    internal bool HasRecentPetAction(double now, double seconds) => now - Volatile.Read(ref lastPetAction) <= seconds;
+    internal bool TracksPet(uint owner, uint nameId, uint action, bool classifiedPet) =>
+        Tracks(owner) && GcdPetAction.CanRecord(Volatile.Read(ref job), nameId, action, classifiedPet);
+
     internal void SetContext(uint id, uint territory, uint classJob)
     {
         lock (events)
         {
             if (actor == id && zone == territory && job == classJob) return;
             events.Clear();
+            Volatile.Write(ref lastPetAction, double.NegativeInfinity);
             Interlocked.Increment(ref revision);
             pending = -1;
             observedCast = 0;
@@ -59,7 +80,7 @@ internal sealed class GcdTimelineHistory
             var start = now - Math.Clamp(elapsed, 0, 60);
             // A confirmation can arrive before the first framework sample of a short cast.
             for (var i = events.Count - 1; i >= 0; i--)
-                if (!events[i].Item && events[i].Id == action && events[i].End >= start &&
+                if (events[i].Pet == null && !events[i].Item && events[i].Id == action && events[i].End >= start &&
                     events[i].Outcome is GcdOutcome.Confirmed or GcdOutcome.Interrupted) return;
             Add(new(action, false, start, now, GcdOutcome.Casting));
             pending = events.Count - 1;
@@ -91,7 +112,7 @@ internal sealed class GcdTimelineHistory
             for (var i = events.Count - 1; i >= 0 && (sequence != 0 || packet != 0); i--)
             {
                 var old = events[i];
-                if (old.Id == action && old.Item == item && now - old.End <= 5 &&
+                if (old.Pet == null && old.Id == action && old.Item == item && now - old.End <= 5 &&
                     (sequence != 0 && old.Sequence == sequence || packet != 0 && old.Packet == packet)) return;
             }
             var outcome = interrupted ? GcdOutcome.Interrupted : GcdOutcome.Confirmed;
@@ -108,6 +129,35 @@ internal sealed class GcdTimelineHistory
             }
             if (!interrupted || observedCast == 0)
                 Add(new(action, item, now, now, outcome, sequence, packet, !interrupted && inRaidBuffs, !interrupted && inPersonalBuffs, !interrupted && inHealingBuffs, action == GcdHealingRules.Pneuma && !interrupted && splitHeal));
+        }
+    }
+
+    internal void FinishPet(uint owner, uint nameId, uint action, double now, uint packet,
+        GcdPetAction pet, ushort sequence = 0, bool classifiedPet = true)
+    {
+        lock (events)
+        {
+            if (!TracksPet(owner, nameId, action, classifiedPet) || pet.Source == 0 || pet.Source == owner) return;
+            Volatile.Write(ref lastPetAction, now);
+            for (var i = events.Count - 1; (packet != 0 || sequence != 0) && i >= 0; i--)
+            {
+                var previous = events[i];
+                if (previous.Id != action || previous.Pet?.Source != pet.Source || now - previous.End > 5) continue;
+                var sameUse = packet != 0 && previous.Packet != 0
+                    ? previous.Packet == packet
+                    : sequence != 0 && previous.Sequence == sequence;
+                if (!sameUse) continue;
+                var merged = previous.Pet.MergeTargets(pet);
+                if (!ReferenceEquals(merged, previous.Pet))
+                {
+                    events[i] = previous with { Pet = merged, InRaidBuffs = merged.InRaidBuffs, InHealingBuffs = merged.BoostedHealing };
+                    Interlocked.Increment(ref revision);
+                }
+                return;
+            }
+            // Pet actions have their own clock. They never resolve a player cast or acknowledge a weave.
+            Add(new(action, false, now, now, GcdOutcome.Confirmed, sequence, packet,
+                InRaidBuffs: pet.InRaidBuffs, InHealingBuffs: pet.BoostedHealing, Pet: pet));
         }
     }
 
@@ -140,7 +190,7 @@ internal sealed class GcdTimelineHistory
             {
                 var e = events[i];
                 // Acknowledgment can arrive after the first observed lock frame.
-                if (sequence != 0 && e.Sequence == sequence && e.Outcome == GcdOutcome.Confirmed &&
+                if (sequence != 0 && e.Pet == null && e.Sequence == sequence && e.Outcome == GcdOutcome.Confirmed &&
                     Math.Abs(at - e.End) <= 3)
                 {
                     action = e;

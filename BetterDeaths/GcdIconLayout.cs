@@ -23,6 +23,12 @@ internal static class GcdIconLayout
         size > 0 && position.X >= min.X && position.Y >= min.Y &&
         position.X + size <= max.X && position.Y + size <= max.Y;
 
-    internal static Vector2 FitArtwork(Vector2 texture, float size) =>
-        texture.X > 0 && texture.Y > 0 ? texture * (size / Math.Max(texture.X, texture.Y)) : Vector2.Zero;
+    internal static (Vector2 Min, Vector2 Max) FitArtwork(Vector2 texture, Vector2 min, Vector2 max)
+    {
+        var space = max - min;
+        if (texture.X <= 0 || texture.Y <= 0 || space.X <= 0 || space.Y <= 0) return (min, min);
+        var size = texture * Math.Min(space.X / texture.X, space.Y / texture.Y);
+        var start = min + (space - size) * .5f;
+        return (start, start + size);
+    }
 }

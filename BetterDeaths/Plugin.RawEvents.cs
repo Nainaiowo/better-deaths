@@ -322,6 +322,11 @@ public sealed partial class Plugin
             GcdHistory.Finish(casterEntityId, header->ActionId, header->ActionType == (byte)ActionType.Item,
                 now, header->SourceSequence, header->GlobalSequence, inRaidBuffs: inBuffs, inPersonalBuffs: personal, inHealingBuffs: green, splitHeal: splitHeal);
         }
+        else if (header != null && header->ActionType != (byte)ActionType.Item)
+        {
+            try { RecordPetAction(casterEntityId, casterPtr, header, effects, targetEntityIds); }
+            catch (Exception ex) { Log.Debug(ex, "Could not capture a pet timeline action."); }
+        }
 
         try
         {

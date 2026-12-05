@@ -51,11 +51,13 @@
     <Compile Include="../../BetterDeaths/CustomizeLayoutPolicy.cs" Link="CustomizeLayoutPolicy.cs" />
     <Compile Include="../../BetterDeaths/HudLayoutPolicy.cs" Link="HudLayoutPolicy.cs" />
     <Compile Include="../../BetterDeaths/GcdTimelineHistory.cs" Link="GcdTimelineHistory.cs" />
+    <Compile Include="../../BetterDeaths/GcdPetAction.cs" Link="GcdPetAction.cs" />
     <Compile Include="../../BetterDeaths/GcdHistoryStrip.cs" Link="GcdHistoryStrip.cs" />
     <Compile Include="../../BetterDeaths/GcdClipTracker.cs" Link="GcdClipTracker.cs" />
     <Compile Include="../../BetterDeaths/GcdPersonalBuff.cs" Link="GcdPersonalBuff.cs" />
     <Compile Include="../../BetterDeaths/GcdHealingRules.cs" Link="GcdHealingRules.cs" />
     <Compile Include="../../BetterDeaths/ActionEffectKind.cs" Link="ActionEffectKind.cs" />
+    <Compile Include="../../BetterDeaths/PetIndicatorGlow.cs" Link="PetIndicatorGlow.cs" />
     <Compile Include="../../BetterDeaths/GcdIconLayout.cs" Link="GcdIconLayout.cs" />
     <Compile Include="../../BetterDeaths/GcdHudPlacement.cs" Link="GcdHudPlacement.cs" />
     <Compile Include="../../BetterDeaths/GcdHudSession.cs" Link="GcdHudSession.cs" />

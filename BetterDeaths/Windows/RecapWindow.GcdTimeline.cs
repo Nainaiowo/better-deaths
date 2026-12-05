@@ -1,6 +1,7 @@
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Textures;
+using Dalamud.Interface.Textures.TextureWraps;
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -24,6 +25,10 @@ public sealed partial class RecapWindow
         new(3541, "Clemency", 11.2f, 1.5f, Healing: true),
     ];
     private readonly Dictionary<uint, ISharedImmediateTexture> gcdTextures = [];
+    private const uint PetIndicatorIcon = 230323;
+    private IDalamudTextureWrap? petGlowAtlas;
+    private bool triedPetGlowAtlas;
+    private static readonly string[] PetIndicatorOpacityLabels = ["85%", "100%"];
     private readonly Dictionary<(uint, bool), (string Name, uint Icon, bool Weave, bool Auto)> gcdMetadata = [];
     private readonly GcdEvent[] liveGcdEvents = new GcdEvent[GcdTimelineHistory.Capacity];
     private readonly List<GcdBuffSpan> gcdBuffSpans = [];
@@ -70,6 +75,7 @@ public sealed partial class RecapWindow
         if (ImGui.SliderInt("Icon size##Gcd", ref size, 20, 56, "%d px", ImGuiSliderFlags.AlwaysClamp)) config.GcdIconSize = size;
         if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
         DrawGcdTransparencySetting();
+        DrawPetIndicatorSetting();
         DrawSubtleSeparator();
         DrawGcdHistorySettings();
     }
@@ -82,11 +88,35 @@ public sealed partial class RecapWindow
         if (ImGui.IsItemDeactivatedAfterEdit()) plugin.SaveConfiguration();
     }
 
+    private void DrawPetIndicatorSetting()
+    {
+        var config = plugin.Configuration;
+        var selected = config.GcdPetIndicatorOpacity == 100 ? 1 : 0;
+        ImGui.SetNextItemWidth(ImGui.GetFontSize() * 5.5f);
+        if (ImGui.Combo("Pet indicator opacity", ref selected, PetIndicatorOpacityLabels.AsSpan()))
+        {
+            config.GcdPetIndicatorOpacity = selected == 1 ? 100 : 85;
+            plugin.SaveConfiguration();
+        }
+        DrawSettingsTooltip("Sets the opacity of the glowing pet carrot in GCD Timeline and GCD History.");
+        ImGui.SameLine();
+        var size = MathF.Round(Math.Clamp(config.GcdIconSize, 20, 56) * .7f);
+        var pos = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new Vector2(size));
+        var disesteem = GcdMetadata(GcdPetAction.ArtworkAction(36933), false);
+        DrawGcdIcon(ImGui.GetWindowDrawList(), disesteem.Icon, pos, size, null, pet: true, GcdBarGlow(GcdTimelineHistory.Now));
+    }
+
     private const float GcdBuffIcon = 18;
-    internal float GcdLaneHeight()
+    private bool HasPetLane => plugin.GcdHistory.HasRecentPetAction(GcdTimelineHistory.Now,
+        Math.Clamp(plugin.Configuration.GcdHistorySeconds, 3, 10) + 1) ||
+        Plugin.ObjectTable.LocalPlayer is { } player && GcdPetAction.HasJobLane(player.ClassJob.RowId, player.Level);
+
+    internal float GcdLaneHeight(bool live = true)
     {
         var size = Math.Clamp(plugin.Configuration.GcdIconSize, 20, 56);
-        return size + MathF.Round(size * .7f) + 4
+        var small = MathF.Round(size * .7f);
+        return size + small + 4 + (live && HasPetLane ? small + 5 : 0)
             + ImGui.GetTextLineHeight() + 43 + GcdBuffIcon + 5;
     }
 
@@ -97,7 +127,7 @@ public sealed partial class RecapWindow
         var start = hud == null ? ImGui.GetCursorScreenPos() : Vector2.Zero;
         var width = Math.Max(1f, hud?.Width ?? ImGui.GetContentRegionAvail().X);
         var weaveSize = MathF.Round(gcdDemoSize * .7f);
-        var height = GcdLaneHeight();
+        var height = GcdLaneHeight(live);
         var end = start + new Vector2(width, height);
         if (hud == null) ImGui.Dummy(end - start);
         var hovered = hud?.CanInspect() ?? (ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(start, end));
@@ -109,7 +139,9 @@ public sealed partial class RecapWindow
         var nowColor = ImGui.ColorConvertFloat4ToU32(gcdPalette.Now);
         var nowX = end.X - gcdDemoSize * .5f - 5;
         var scale = Math.Max(1, nowX - start.X - gcdDemoSize * .5f - 5) / gcdDemoSeconds;
-        var gcdY = start.Y + 4 + weaveSize + 4;
+        var petLane = live && HasPetLane;
+        var weaveY = start.Y + 4 + (petLane ? weaveSize + 5 : 0);
+        var gcdY = weaveY + weaveSize + 4;
         var clipY = gcdY + gcdDemoSize + 9;
         var axisY = clipY + 7;
         if (hud == null) draw.PushClipRect(start, end, true);
@@ -201,11 +233,11 @@ public sealed partial class RecapWindow
             {
                 var e = liveGcdEvents[i];
                 if (e.Outcome != GcdOutcome.Casting && now - e.End > gcdDemoSeconds + 1) continue;
-                var meta = GcdMetadata(e.Id, e.Item);
+                var meta = e.Metadata(stripMetadata ??= GcdMetadata);
                 if (meta.Auto || meta.Icon == 0) continue;
                 var age = (float)Math.Max(0, now - e.Start);
                 DrawEntry(meta.Name, meta.Icon, meta.Weave, age,
-                    e.Outcome == GcdOutcome.Casting ? age : (float)(e.End - e.Start), e.Outcome, e.InRaidBuffs, e.InHealingBuffs);
+                    e.Outcome == GcdOutcome.Casting ? age : (float)(e.End - e.Start), e.Outcome, e.InRaidBuffs, e.InHealingBuffs, e);
             }
         }
         else
@@ -257,24 +289,17 @@ public sealed partial class RecapWindow
             ? (buff.Enemy ? " (your one-minute debuff)" : " (your one-minute buff)")
             : (buff.Enemy ? " (enemy debuff)" : " (party buff)");
 
-        bool DrawIcon(uint icon, Vector2 pos, float size)
-        {
-            if (icon == 0 || !GcdIconLayout.Fits(pos, size, start, end)) return false;
-            if (!gcdTextures.TryGetValue(icon, out var tex))
-                gcdTextures[icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(icon));
-            if (tex.GetWrapOrDefault() is not { } wrap) return false;
-            var artwork = GcdIconLayout.FitArtwork(wrap.Size, size);
-            var topLeft = pos + (new Vector2(size) - artwork) * .5f;
-            draw.AddImage(wrap.Handle, topLeft, topLeft + artwork);
-            return true;
-        }
+        bool DrawIcon(uint icon, Vector2 pos, float size, bool pet = false) =>
+            GcdIconLayout.Fits(pos, size, start, end) && DrawGcdIcon(draw, icon, pos, size, hud, pet, gold);
 
-        void DrawEntry(string name, uint icon, bool weave, float age, float cast, GcdOutcome outcome, bool inBuffs, bool healing = false)
+        void DrawEntry(string name, uint icon, bool weave, float age, float cast, GcdOutcome outcome, bool inBuffs, bool healing = false, GcdEvent action = default)
         {
-            var size = weave ? weaveSize : gcdDemoSize;
+            var pet = action.Pet != null;
+            if (pet && !petLane) return;
+            var size = pet || weave ? weaveSize : gcdDemoSize;
             var x = nowX - age * scale;
-            var pos = new Vector2(x - size * .5f, weave ? start.Y + 4 : gcdY);
-            var drewIcon = DrawIcon(icon, pos, size);
+            var pos = new Vector2(x - size * .5f, pet ? start.Y + 4 : weave ? weaveY : gcdY);
+            var drewIcon = DrawIcon(icon, pos, size, pet: pet);
             if (drewIcon && healing && outcome == GcdOutcome.Confirmed)
                 DrawGcdHealingEdge(draw, pos, size, now);
             if (x + size * .5f >= start.X || cast > 0 && x + cast * scale >= start.X)
@@ -290,7 +315,7 @@ public sealed partial class RecapWindow
             if (drewIcon && outcome == GcdOutcome.Interrupted)
                 Line(pos, pos + new Vector2(size), ImGui.GetColorU32(DamageColor), 2);
             if (drewIcon && HoverIcon(pos, size))
-                ShowGcdTooltip(hud, name + (outcome switch
+                ShowGcdTooltip(hud, action.Pet != null ? PetTooltip(action, name) : name + (outcome switch
                 {
                     GcdOutcome.Casting => " (casting)",
                     GcdOutcome.Interrupted => " (interrupted)",
@@ -299,6 +324,71 @@ public sealed partial class RecapWindow
                 }) +
                     (healing && outcome == GcdOutcome.Confirmed ? "\nIncreased healing or shielding" : ""));
         }
+    }
+
+    private string PetTooltip(GcdEvent action, string name) =>
+        action.Pet!.Tooltip(action.Id, name, id => plugin.GcdStatusMetadata(id).Name);
+
+    private bool DrawGcdIcon(ImDrawListPtr draw, uint icon, Vector2 pos, float size, GcdHudNode? hud, bool pet, GcdGlow gold)
+    {
+        if (GetGcdTexture(icon, hud) is not { } action) return false;
+        var art = GcdIconLayout.FitArtwork(action.Size, pos, pos + new Vector2(size));
+        draw.AddImage(action.Handle, art.Min, art.Max);
+        if (!pet) return true;
+        var opacity = plugin.Configuration.GcdPetIndicatorOpacity;
+        if (GetPetGlowAtlas() is { } atlas)
+        {
+            var overlay = GcdIconLayout.FitArtwork(new(atlas.Size.X / 2, atlas.Size.Y), art.Min, art.Max);
+            draw.AddImage(atlas.Handle, overlay.Min, overlay.Max, Vector2.Zero, new(.5f, 1),
+                PetIndicatorGlow.WithOpacity(gold.Halo, opacity));
+            // Keep the carrot identifiable between peaks, especially on small weave icons.
+            var core = Vector4.Max(ImGui.ColorConvertU32ToFloat4(gold.Core), new(1, .66f, .08f, 1));
+            core.W = opacity / 100f;
+            draw.AddImage(atlas.Handle, overlay.Min, overlay.Max, new(.5f, 0), Vector2.One,
+                ImGui.ColorConvertFloat4ToU32(core));
+            hud?.Animate();
+        }
+        else if (GetGcdTexture(PetIndicatorIcon, hud) is { } carrot)
+        {
+            var overlay = GcdIconLayout.FitArtwork(carrot.Size, art.Min, art.Max);
+            draw.AddImage(carrot.Handle, overlay.Min, overlay.Max, Vector2.Zero, Vector2.One,
+                PetIndicatorGlow.WithOpacity(uint.MaxValue, opacity));
+        }
+        return true;
+    }
+
+    private IDalamudTextureWrap? GetPetGlowAtlas()
+    {
+        if (triedPetGlowAtlas) return petGlowAtlas;
+        triedPetGlowAtlas = true;
+        try
+        {
+            var path = Plugin.TextureProvider.GetIconPath(new GameIconLookup(PetIndicatorIcon, hiRes: false));
+            if (Plugin.DataManager.GetFile<Lumina.Data.Files.TexFile>(path) is { } file)
+            {
+                int w = file.Header.Width, h = file.Header.Height;
+                petGlowAtlas = Plugin.TextureProvider.CreateFromRaw(RawImageSpecification.Rgba32(w * 2, h),
+                    PetIndicatorGlow.MakeMasks(file.ImageData, w, h), "Better Deaths pet indicator");
+            }
+        }
+        catch (Exception ex) { Plugin.Log.Warning(ex, "Could not create the GCD pet indicator glow."); }
+        return petGlowAtlas;
+    }
+
+    internal void DisposePetGlowAtlas()
+    {
+        petGlowAtlas?.Dispose();
+        petGlowAtlas = null;
+    }
+
+    private IDalamudTextureWrap? GetGcdTexture(uint icon, GcdHudNode? hud)
+    {
+        if (icon == 0) return null;
+        if (!gcdTextures.TryGetValue(icon, out var tex))
+            gcdTextures[icon] = tex = Plugin.TextureProvider.GetFromGameIcon(new GameIconLookup(icon));
+        if (tex.TryGetWrap(out var wrap, out var error)) return wrap;
+        if (error == null) hud?.Animate();
+        return null;
     }
 
     private (string Name, uint Icon, bool Weave, bool Auto) GcdMetadata(uint id, bool item)

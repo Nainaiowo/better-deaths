@@ -54,6 +54,35 @@ public sealed unsafe class ReaderComparison
         return result;
     }
 
+    [Fact]
+    public void LivingShadowReadsOnlyActiveBuffsOnTheCorrectActorAndTargetSide()
+    {
+        Character shadow = default, other = default;
+        StatusManager manager = default;
+        manager.Owner = &shadow;
+        manager.NumValidStatuses = 7;
+        Put(&manager, 0, 0x312, 2, Other);
+        Put(&manager, 1, 0x312, 2, Other);
+        Put(&manager, 2, 0xF09, 3, Other);
+        Put(&manager, 3, 0x756, 0, Other);
+        Put(&manager, 4, 0x31, 10, Player);
+        Put(&manager, 5, 0x30, 100, Player); // food
+        Put(&manager, 6, 0x8D, float.NaN, Other);
+        Put(&manager, 7, 0x4C5, 20, Other); // stale slot
+        Assert.Equal(new uint[] { 0x312, 0x31 }, GcdStatusReader.ReadPetBuffs(&manager, &shadow, false));
+        Assert.Equal(new uint[] { 0xF09 }, GcdStatusReader.ReadPetBuffs(&manager, &shadow, true));
+        Assert.Null(GcdStatusReader.ReadPetBuffs(&manager, &other, false));
+
+        ActionEffectHandler.Effect effect = default;
+        effect.Type = (byte)ActionEffectKind.Damage;
+        Assert.False(GcdStatusReader.ReadPetImpact(17904, [effect]).Damage);
+        effect.Value = 17;
+        effect.Param4 = 0x80;
+        Assert.False(GcdStatusReader.ReadPetImpact(17904, [effect]).Damage);
+        effect.Param4 = 0;
+        Assert.True(GcdStatusReader.ReadPetImpact(17904, [effect]).Damage);
+    }
+
     private static List<GcdBurstWindow> Bands(GcdBuffHistory history, double now, bool cyan)
     {
         List<GcdBurstWindow> result = [];

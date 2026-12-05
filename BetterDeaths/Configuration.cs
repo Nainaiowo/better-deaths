@@ -214,6 +214,7 @@ public sealed partial class Configuration : IPluginConfiguration
     public int GcdHistoryWeaveSize { get; set; } = 24;
     public int GcdHistoryBreakSeconds { get; set; } = 5;
     public int GcdBackgroundTransparency { get; set; } = 35;
+    public int GcdPetIndicatorOpacity { get; set => field = value == 100 ? 100 : 85; } = 85;
     public bool GcdLocked { get; set; }
     public float? GcdHudX { get; set; }
     public float? GcdHudY { get; set; }

@@ -87,6 +87,7 @@ internal sealed unsafe class GcdTimelineWindow(Plugin plugin, RecapWindow recap)
         if (listening) Plugin.AddonLifecycle.UnregisterListener(OnHost);
         listening = false;
         session.Dispose();
+        recap.DisposePetGlowAtlas();
     }
 }
 
@@ -103,7 +104,7 @@ internal sealed unsafe class GcdHudNode : IDisposable
     private bool editable, disposed;
     private Vector2 paintedSize;
     private readonly record struct Picture(int Actions, int Buffs, GcdClip LatestClip, Vector2 Size,
-        int IconSize, int WeaveSize, int Seconds, int Transparency, BetterDeathsUiTheme Theme,
+        int IconSize, int WeaveSize, int Seconds, int Transparency, int PetIndicatorOpacity, BetterDeathsUiTheme Theme,
         bool Editable, Vector2? InspectAt, float FontSize);
     private readonly GcdPaintClock<Picture> clock = new();
     internal string? Tooltip { get; set; }
@@ -156,7 +157,7 @@ internal sealed unsafe class GcdHudNode : IDisposable
             strip || clips.Count == 0 ? default : clips[^1], new(Width, height),
             strip ? c.GcdHistoryIconSize : c.GcdIconSize, strip ? c.GcdHistoryWeaveSize : 0,
             strip ? c.GcdHistoryBreakSeconds : c.GcdHistorySeconds, c.GcdBackgroundTransparency,
-            BetterDeathsThemeCatalog.GetTheme(c), editable, canInspect ? MousePosition - ScreenPosition : null,
+            c.GcdPetIndicatorOpacity, BetterDeathsThemeCatalog.GetTheme(c), editable, canInspect ? MousePosition - ScreenPosition : null,
             ImGui.GetFontSize());
         if (!clock.BeginPaint(key)) return false;
         Tooltip = null;

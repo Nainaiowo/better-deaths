@@ -1,5 +1,20 @@
 [
   {
+    "Version": "1.0.0.84",
+    "Sections": [
+      {
+        "Title": "GCD Timeline & History · Pet Actions",
+        "Bullets": [
+          { "Text": "You can now see exactly when your pet acts and which hits land inside raid buffs. GCD Timeline gives your pet its own row. GCD History shows each pet action in order alongside your own.", "Highlight": true },
+          { "Text": "A pulsing neon carrot marks pet actions. It glows inside the ability icon, leaving the buff indicators visible. Pet indicator opacity defaults to 85%, with 100% available for full brightness." },
+          { "Text": "Gold marks pet damage that landed under a tracked raid buff or enemy debuff. Green marks a boosted heal or shield. Movement such as Living Shadow’s Shadowstride shows the carrot on its own." },
+          { "Text": "Hover over a pet hit to see which buffs were active on your pet. For an area attack, the tooltip also shows how many targets carried each tracked debuff." },
+          { "Text": "Supported companions include Living Shadow, Automaton Queen, Rook Autoturret, Arcanist and Summoner pets, Scholar’s faeries and Seraph, Ninja’s Bunshin, Beastmaster’s beasts, and your chocobo companion. Astrologian’s Earthly Star and White Mage’s Liturgic Bell also appear when their effects go off." }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.83",
     "Sections": [
       {
