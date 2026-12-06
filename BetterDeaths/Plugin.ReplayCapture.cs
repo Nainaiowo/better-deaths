@@ -597,6 +597,11 @@ public sealed partial class Plugin
                     2.0f);
                 break;
             case DmuP3BlizzardIIIActionId:
+                if (!packet.HasTargetPosition)
+                {
+                    break;
+                }
+
                 CaptureReplayDmuPacketCenteredMechanic(
                     packet,
                     ReplayMechanicShape.Circle,
@@ -965,6 +970,7 @@ public sealed partial class Plugin
         if (battleNpc is not Dalamud.Game.ClientState.Objects.Types.IBattleChara battleChara ||
             !battleChara.IsCasting ||
             battleChara.CastActionId == 0 ||
+            battleChara.CastActionId == DmuP3BlizzardIIIActionId ||
             HasActiveReplayMechanicForCast(battleNpc.EntityId, battleChara.CastActionId) ||
             !TryResolveReplayMechanic(battleChara.CastActionId, out var mechanic))
         {
@@ -1009,7 +1015,7 @@ public sealed partial class Plugin
 
     private void CaptureReplayCatalogActionEffect(RawActionEffectPacket packet, bool suppressActionEffect)
     {
-        if (suppressActionEffect ||
+        if (suppressActionEffect || packet.ActionId == DmuP3BlizzardIIIActionId ||
             !TryGetReplayPacketEnemySourcePose(packet, out var sourcePosition, out var sourceRotation, out var sourceName) ||
             !TryResolveReplayMechanic(packet.ActionId, out var mechanic))
         {
@@ -1100,6 +1106,28 @@ public sealed partial class Plugin
 
         replayActionSheetMetadataCache[actionId] = result;
         return result;
+    }
+
+    private static unsafe bool TryGetReplayCastGroundPosition(
+        Dalamud.Game.ClientState.Objects.Types.IBattleChara battleChara,
+        uint actionId,
+        out Vector3 position)
+    {
+        position = default;
+        var caster = (BattleChara*)battleChara.Address;
+        if (caster == null)
+        {
+            return false;
+        }
+
+        var cast = caster->GetCastInfo();
+        if (cast == null || !cast->IsCasting || cast->ActionId != actionId)
+        {
+            return false;
+        }
+
+        position = cast->TargetLocation;
+        return IsUsableReplayPosition(position);
     }
 
     private bool TryGetReplayCastTargetPosition(
@@ -1375,6 +1403,12 @@ public sealed partial class Plugin
                     castStartedAtUtc);
                 break;
             case DmuP3BlizzardIIIActionId:
+                // Each helper baits a separate ground position, even when the helpers are stacked.
+                if (!TryGetReplayCastGroundPosition(battleChara, castActionId, out var blizzardCenter))
+                {
+                    break;
+                }
+
                 RegisterActiveReplayMechanicSnapshot(
                     mechanicSnapshots,
                     CreateDmuSourcePredictionSnapshot(
@@ -1382,7 +1416,7 @@ public sealed partial class Plugin
                         battleNpc,
                         name,
                         ReplayMechanicShape.Circle,
-                        battleNpc.Position,
+                        blizzardCenter,
                         battleNpc.Rotation,
                         6.0f,
                         0.0f,

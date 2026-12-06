@@ -264,6 +264,10 @@ foreach ($section in $latest.Sections) {
     foreach ($bullet in $section.Bullets) {
         if ([string]::IsNullOrWhiteSpace($bullet.Text)) { throw "Empty stable release note in $notesPath" }
         $lines += "- $($bullet.Text)"
+        if ($bullet.PSObject.Properties['ImageBelow']) {
+            # The installer accepts plain text. The plugin draws the embedded image on this line.
+            $lines += "[$($bullet.ImageBelow)]"
+        }
     }
 }
 $changelog = $lines -join "`n"

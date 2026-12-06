@@ -193,7 +193,8 @@ public sealed partial class RecapWindow : Window, IDisposable
     private const float ReplayMitigationExternalPanelSlideOffset = 18.0f;
     private const float ReplayZoomSliderWidth = 220.0f;
     private const float ReplayZoomOverlayPadding = 10.0f;
-    private const float ReplayZoomOverlayHeight = 30.0f;
+    private const float ReplayToolbarInset = 6.0f;
+    private const float ReplayToolbarGap = 6.0f;
     private const float ReplayWheelScrollSinkHeight = 1.0f;
     private const float ReplayWorldMarkerRadius = 18.0f;
     private const float ReplayWorldMarkerSquareHalfSize = 16.0f;
@@ -253,9 +254,6 @@ public sealed partial class RecapWindow : Window, IDisposable
     private const float ReplayPaneGap = WorkspacePaneGap;
     private const float ReplaySurfaceSectionGap = 6.0f;
     private const float ReplayViewportPadding = 10.0f;
-    private const float ReplayDisplaySettingsGap = 7.0f;
-    private const float ReplayWorldMarkerOpacitySliderMinWidth = 120.0f;
-    private const float ReplayWorldMarkerOpacitySliderMaxWidth = 210.0f;
     private const float PullBrowserCollapsedWidth = 60.0f;
     private const float RecordedPullDutyFilterComboWidth = 260.0f;
     private const float PullBrowserExpandedWidth = RecordedPullDutyFilterComboWidth + (ReviewPaneHorizontalPadding * 2.0f);
@@ -362,6 +360,9 @@ public sealed partial class RecapWindow : Window, IDisposable
         float InteractionRadius);
 
     private readonly record struct ReplayCanvasInputState(bool Hovered, bool Active);
+
+    private readonly record struct ReplayToolbarLayout(Vector2 Start, Vector2 Size, float SliderWidth,
+        Vector2 Names, Vector2 Classes, Vector2 Trails);
 
     private readonly record struct ReplayCanvasResizeState(bool Hovered, bool Active);
 
@@ -1957,7 +1958,6 @@ public sealed partial class RecapWindow : Window, IDisposable
             selectedAtUtc,
             showEarlierMarkers: true,
             replayModule);
-        var showTrails = GetReplayShowTrails();
         DrawDeathReplayCanvas(
             focusDeath,
             positions,
@@ -1978,9 +1978,8 @@ public sealed partial class RecapWindow : Window, IDisposable
             selectedAtUtc,
             idSuffix,
             replayModule,
-            showTrails);
+            configuration.ShowReplayTrails);
 
-        DrawDeathReplayDisplaySettings(idSuffix);
         DrawReviewPaneBottomPadding();
         ImGui.EndChild();
     }
@@ -8363,126 +8362,6 @@ public sealed partial class RecapWindow : Window, IDisposable
         }
     }
 
-    private void DrawDeathReplayDisplaySettings(string idSuffix)
-    {
-        ImGui.Dummy(new Vector2(1.0f, ReplayDisplaySettingsGap));
-        DrawDeathReplayDisplaySettingsContent(idSuffix);
-    }
-
-    private void DrawDeathReplayDisplaySettingsContent(string idSuffix)
-    {
-        var style = ImGui.GetStyle();
-        var showReplayPlayerNames = configuration.ShowReplayPlayerNames;
-        if (DrawThemedCheckbox($"Show names##DeathReplayShowNames{idSuffix}", ref showReplayPlayerNames))
-        {
-            plugin.SetShowReplayPlayerNames(showReplayPlayerNames);
-        }
-
-        DrawSettingsTooltip("Shows player names on the replay canvas. Name Redaction still hides real names.");
-
-        if (CanFitInlineReplayControl(GetReplayCheckboxWidth("Show classes", style), style))
-        {
-            ImGui.SameLine();
-        }
-
-        var showReplayPlayerJobs = configuration.ShowReplayPlayerJobs;
-        if (DrawThemedCheckbox($"Show classes##DeathReplayShowJobs{idSuffix}", ref showReplayPlayerJobs))
-        {
-            plugin.SetShowReplayPlayerJobs(showReplayPlayerJobs);
-        }
-
-        DrawSettingsTooltip("Shows class/job abbreviations on the replay canvas.");
-
-        if (CanFitInlineReplayControl(GetReplayCheckboxWidth("Show HP", style), style))
-        {
-            ImGui.SameLine();
-        }
-
-        var showReplayPlayerHp = configuration.ShowReplayPlayerHp;
-        if (DrawThemedCheckbox($"Show HP##DeathReplayShowHp{idSuffix}", ref showReplayPlayerHp))
-        {
-            plugin.SetShowReplayPlayerHp(showReplayPlayerHp);
-        }
-
-        DrawSettingsTooltip("Shows party HP and shields in a separate panel outside the replay arena.");
-        if (CanFitInlineReplayControl(GetReplayCheckboxWidth("Trails", style), style))
-            ImGui.SameLine();
-        var trails = GetReplayShowTrails();
-        if (DrawThemedCheckbox($"Trails##DeathReplayTrails{idSuffix}", ref trails))
-            plugin.SetShowReplayTrails(trails);
-        DrawSettingsTooltip("Shows recent movement trails behind actors.");
-
-        if (CanFitInlineReplayControl(GetThemedActionButtonWidth("Fit to width"), style))
-            ImGui.SameLine();
-        if (DrawThemedActionButton("Fit to width", $"ReplayFitCanvas{idSuffix}"))
-        {
-            configuration.ReplayCanvasSide = 0.0f;
-            plugin.SaveConfiguration();
-        }
-        DrawSettingsTooltip("Sizes the arena to the viewer as you resize the window.");
-        if (CanFitInlineReplayControl(GetReplayWorldMarkerOpacityControlMinWidth(style), style))
-        {
-            ImGui.SameLine();
-        }
-        else
-        {
-            ImGui.Dummy(new Vector2(1.0f, ReplayDisplaySettingsGap * 0.5f));
-        }
-
-        DrawDeathReplayWorldMarkerOpacitySlider(idSuffix);
-    }
-
-    private static bool CanFitInlineReplayControl(float requiredWidth, ImGuiStylePtr style)
-    {
-        return ImGui.GetContentRegionAvail().X >= requiredWidth + style.ItemSpacing.X;
-    }
-
-    private static float GetReplayCheckboxWidth(string label, ImGuiStylePtr style)
-    {
-        return ImGui.GetFrameHeight() + style.ItemInnerSpacing.X + ImGui.CalcTextSize(label).X;
-    }
-
-    private static float GetReplayWorldMarkerOpacityControlMinWidth(ImGuiStylePtr style)
-    {
-        return ImGui.CalcTextSize("World marker opacity").X +
-            style.ItemInnerSpacing.X +
-            ReplayWorldMarkerOpacitySliderMinWidth;
-    }
-
-    private void DrawDeathReplayWorldMarkerOpacitySlider(string idSuffix)
-    {
-        const string label = "World marker opacity";
-        var style = ImGui.GetStyle();
-        var availableWidth = ImGui.GetContentRegionAvail().X;
-        var labelWidth = ImGui.CalcTextSize(label).X;
-        var canFitInline = availableWidth - labelWidth - style.ItemInnerSpacing.X >= ReplayWorldMarkerOpacitySliderMinWidth;
-
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(label);
-        if (canFitInline)
-        {
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(MathF.Min(ReplayWorldMarkerOpacitySliderMaxWidth, availableWidth - labelWidth - style.ItemInnerSpacing.X));
-        }
-        else
-        {
-            ImGui.SetNextItemWidth(MathF.Max(1.0f, availableWidth));
-        }
-
-        var replayWorldMarkerOpacity = GetReplayWorldMarkerOpacity();
-        if (ImGui.SliderFloat(
-            $"##DeathReplayWorldMarkerOpacity{idSuffix}",
-            ref replayWorldMarkerOpacity,
-            Plugin.MinReplayWorldMarkerOpacity,
-            Plugin.MaxReplayWorldMarkerOpacity,
-            "%.2f"))
-        {
-            plugin.SetReplayWorldMarkerOpacity(replayWorldMarkerOpacity);
-        }
-
-        DrawSettingsTooltip("Controls how visible A/B/C/D and 1/2/3/4 waymarks are inside Death Replay.");
-    }
-
     private ReplayStaticDisplayCache GetReplayStaticDisplayCache(
         string idSuffix,
         long referenceTicks,
@@ -9361,11 +9240,6 @@ public sealed partial class RecapWindow : Window, IDisposable
         return replaySpeedByDeathId.TryGetValue(idSuffix, out var speed)
             ? Math.Clamp(speed, 0.25f, 4.0f)
             : 1.0f;
-    }
-
-    private bool GetReplayShowTrails()
-    {
-        return configuration.ShowReplayTrails;
     }
 
     private float GetReplayZoom(string idSuffix)
@@ -10387,18 +10261,18 @@ public sealed partial class RecapWindow : Window, IDisposable
         var canvasStart = ImGui.GetCursorScreenPos();
         var zoom = GetReplayZoom(idSuffix);
         var pan = GetReplayPan(idSuffix, zoom, canvasSize);
-        var zoomOverlayRect = GetReplayZoomOverlayRect(canvasStart, canvasSize);
+        var toolbar = GetReplayToolbarLayout(canvasStart, canvasSize);
         var canvasWindowHovered = ImGui.IsWindowHovered();
-        var zoomOverlayHovered = canvasWindowHovered && IsMouseInsideRect(zoomOverlayRect.Start, zoomOverlayRect.Size);
+        var toolbarHovered = canvasWindowHovered && IsMouseInsideRect(toolbar.Start, toolbar.Size);
         var canvasHovered = canvasWindowHovered && IsMouseInsideRect(canvasStart, canvasSize);
         var resizeState = SubmitReplayCanvasResizeHandles(idSuffix, canvasStart, canvasSize, availableWidth);
-        var excludedCanvasInputRects = new List<(Vector2 Start, Vector2 Size)> { zoomOverlayRect };
+        var excludedCanvasInputRects = new List<(Vector2 Start, Vector2 Size)> { (toolbar.Start, toolbar.Size) };
         var resizeBlocksCanvasInput = resizeState.Hovered || resizeState.Active;
         var canvasInputState = resizeBlocksCanvasInput
             ? new ReplayCanvasInputState(false, false)
             : DrawReplayCanvasInputRegions(idSuffix, canvasStart, canvasSize, excludedCanvasInputRects);
-        var canvasInputHovered = canvasInputState.Hovered && !zoomOverlayHovered;
-        HandleReplayCanvasWheelZoom(idSuffix, canvasHovered && !resizeBlocksCanvasInput, canvasStart, canvasSize, ref zoom, ref pan);
+        var canvasInputHovered = canvasInputState.Hovered && !toolbarHovered;
+        HandleReplayCanvasWheelZoom(idSuffix, canvasHovered && !toolbarHovered && !resizeBlocksCanvasInput, canvasStart, canvasSize, ref zoom, ref pan);
         HandleReplayCanvasPan(idSuffix, canvasInputState.Active, zoom, canvasSize, ref pan);
 
         var drawList = ImGui.GetWindowDrawList();
@@ -10424,6 +10298,7 @@ public sealed partial class RecapWindow : Window, IDisposable
                 out var maxZ))
         {
             DrawCenteredCanvasText(drawList, canvasStart, canvasSize, "Replay positions could not be mapped.");
+            DrawReplayToolbar(idSuffix, toolbar);
             DrawReplayCanvasResizeHandleVisuals(drawList, canvasStart, canvasSize, resizeState);
             AddReplayCanvasWheelScrollSink(canvasStart, canvasSize);
             ImGui.EndChild();
@@ -10449,7 +10324,7 @@ public sealed partial class RecapWindow : Window, IDisposable
             : null;
         ImGui.PushClipRect(canvasStart, canvasEnd, true);
         DrawReplayGrid(drawList, canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan, replayArena);
-        DrawReplayWorldMarkers(drawList, worldMarkerStates, GetReplayWorldMarkerOpacity(), canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan);
+        DrawReplayWorldMarkers(drawList, worldMarkerStates, canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan);
         var markerMechanicSourceKeysWithVisibleBadges = GetReplayMarkerMechanicSourceKeysWithVisibleBadges(markerStates, actorStates);
         DrawReplayMechanics(drawList, mechanicStates, markerMechanicSourceKeysWithVisibleBadges, canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan, replayArena);
         if (showTrails)
@@ -10486,7 +10361,7 @@ public sealed partial class RecapWindow : Window, IDisposable
 
         DrawReplayKefka(drawList, kefka, canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan, canvasInputHovered);
         ImGui.PopClipRect();
-        DrawDeathReplayZoomOverlay(idSuffix, canvasStart, canvasSize);
+        DrawReplayToolbar(idSuffix, toolbar);
         DrawReplayCanvasResizeHandleVisuals(drawList, canvasStart, canvasSize, resizeState);
         HandleReplayCanvasFocus(idSuffix, canvasInputHovered, actorScreenPositions);
 
@@ -10545,7 +10420,7 @@ public sealed partial class RecapWindow : Window, IDisposable
         var maxSide = GetReplayCanvasMaxSide(availableWidth);
         var configuredSide = IsUsableReplayCanvasSide(configuration.ReplayCanvasSide)
             ? configuration.ReplayCanvasSide
-            : maxSide;
+            : Configuration.DefaultReplayCanvasSide;
         return Math.Clamp(configuredSide, ReplayCanvasMinSide, maxSide);
     }
 
@@ -10760,14 +10635,9 @@ public sealed partial class RecapWindow : Window, IDisposable
         return true;
     }
 
-    private IReadOnlyList<ReplayPositionSnapshot> BuildReplayPartyHpEntries(
+    private static IReadOnlyList<ReplayPositionSnapshot> BuildReplayPartyHpEntries(
         IReadOnlyList<ReplayPositionSnapshot> actorStates)
     {
-        if (!configuration.ShowReplayPlayerHp)
-        {
-            return [];
-        }
-
         return actorStates
             .Where(actor => actor.ActorKind == ReplayActorKind.Player && ReplayStatusPanelPolicy.IsLocalPartyIndex(actor.PartyIndex))
             .OrderBy(actor => actor.PartyIndex)
@@ -12709,41 +12579,96 @@ public sealed partial class RecapWindow : Window, IDisposable
         }
     }
 
-    private void DrawDeathReplayZoomOverlay(string idSuffix, Vector2 canvasStart, Vector2 canvasSize)
+    private static ReplayToolbarLayout GetReplayToolbarLayout(Vector2 canvasStart, Vector2 canvasSize)
     {
-        var (overlayStart, overlaySize) = GetReplayZoomOverlayRect(canvasStart, canvasSize);
-        var drawList = ImGui.GetWindowDrawList();
-        drawList.AddRectFilled(overlayStart, overlayStart + overlaySize, ImGui.GetColorU32(ModernPanelColor with { W = 0.82f }), 6.0f);
-        drawList.AddRect(overlayStart, overlayStart + overlaySize, ImGui.GetColorU32(ModernPanelBorderColor), 6.0f);
-
-        var cursorBefore = ImGui.GetCursorScreenPos();
-        ImGui.SetCursorScreenPos(overlayStart + new Vector2(8.0f, 5.0f));
-        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(6.0f, 2.0f));
-        ImGui.PushStyleColor(ImGuiCol.Text, ModernTextColor);
-        var zoom = GetReplayZoom(idSuffix);
-        ImGui.TextUnformatted("Zoom");
-        ImGui.SameLine(0.0f, 7.0f);
-        ImGui.SetNextItemWidth(MathF.Max(72.0f, overlaySize.X - 62.0f));
-        if (ImGui.SliderFloat($"##DeathReplayZoom{idSuffix}", ref zoom, ReplayMinZoom, ReplayMaxZoom, $"{zoom:0.0}x"))
+        var frameHeight = ImGui.GetFrameHeight();
+        var boxWidth = frameHeight + ImGui.GetStyle().ItemInnerSpacing.X;
+        var namesWidth = boxWidth + ImGui.CalcTextSize("Names").X;
+        var classesWidth = boxWidth + ImGui.CalcTextSize("Classes").X;
+        var trailsWidth = boxWidth + ImGui.CalcTextSize("Trails").X;
+        var start = canvasStart + new Vector2(ReplayCanvasResizeHandleSize, ReplayZoomOverlayPadding);
+        var contentWidth = canvasSize.X - 2 * (ReplayCanvasResizeHandleSize + ReplayToolbarInset);
+        if (MathF.Max(namesWidth, MathF.Max(classesWidth, trailsWidth)) > contentWidth)
         {
-            SetReplayZoom(idSuffix, zoom);
+            // Large text on a small arena can use the right margin below the resize handle.
+            start.Y = canvasStart.Y + ReplayCanvasResizeHandleSize;
+            contentWidth += ReplayCanvasResizeHandleSize - ReplayToolbarInset;
         }
 
-        if (ImGui.IsItemHovered())
+        var first = start + new Vector2(ReplayToolbarInset);
+        var rowSpacing = ImGui.GetStyle().ItemSpacing.Y;
+        var zoomLabelWidth = ImGui.CalcTextSize("Zoom").X + ReplayToolbarGap;
+        var sliderSpace = contentWidth - zoomLabelWidth;
+        var inlineSliderSpace = sliderSpace - namesWidth - classesWidth - trailsWidth - 3 * ReplayToolbarGap;
+        var sliderWidth = Math.Clamp(inlineSliderSpace >= 72.0f ? inlineSliderSpace : sliderSpace, 1.0f, ReplayZoomSliderWidth);
+        var x = zoomLabelWidth + sliderWidth;
+        var y = 0.0f;
+        var widestRow = x;
+
+        Vector2 PlaceToggle(float width)
         {
-            SetThemedTooltip("Zooms the replay view. You can also use the mouse wheel over the replay square.");
+            if (x + ReplayToolbarGap + width > contentWidth)
+            {
+                x = 0.0f;
+                y += frameHeight + rowSpacing;
+            }
+            else
+            {
+                x += ReplayToolbarGap;
+            }
+
+            var position = first + new Vector2(x, y);
+            x += width;
+            widestRow = MathF.Max(widestRow, x);
+            return position;
         }
 
-        ImGui.PopStyleColor();
-        ImGui.PopStyleVar();
-        ImGui.SetCursorScreenPos(cursorBefore);
+        var names = PlaceToggle(namesWidth);
+        var classes = PlaceToggle(classesWidth);
+        var trails = PlaceToggle(trailsWidth);
+        var size = new Vector2(widestRow, y + frameHeight) + new Vector2(2 * ReplayToolbarInset);
+        return new ReplayToolbarLayout(start, size, sliderWidth, names, classes, trails);
     }
 
-    private static (Vector2 Start, Vector2 Size) GetReplayZoomOverlayRect(Vector2 canvasStart, Vector2 canvasSize)
+    private void DrawReplayToolbar(string idSuffix, ReplayToolbarLayout toolbar)
     {
-        var maxWidth = MathF.Max(128.0f, canvasSize.X - (ReplayZoomOverlayPadding * 2.0f));
-        var width = MathF.Min(Math.Clamp(canvasSize.X * 0.42f, 158.0f, ReplayZoomSliderWidth + 58.0f), maxWidth);
-        return (canvasStart + new Vector2(ReplayZoomOverlayPadding, ReplayZoomOverlayPadding), new Vector2(width, ReplayZoomOverlayHeight));
+        var end = toolbar.Start + toolbar.Size;
+        var drawList = ImGui.GetWindowDrawList();
+        drawList.AddRectFilled(toolbar.Start, end, ImGui.GetColorU32(ModernPanelColor with { W = 0.82f }), 6.0f);
+        drawList.AddRect(toolbar.Start, end, ImGui.GetColorU32(ModernPanelBorderColor), 6.0f);
+
+        var cursorBefore = ImGui.GetCursorScreenPos();
+        ImGui.SetCursorScreenPos(toolbar.Start + new Vector2(ReplayToolbarInset));
+        ImGui.PushStyleColor(ImGuiCol.Text, ModernTextColor);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Zoom");
+        ImGui.SameLine(0.0f, ReplayToolbarGap);
+        ImGui.SetNextItemWidth(toolbar.SliderWidth);
+        var zoom = GetReplayZoom(idSuffix);
+        if (ImGui.SliderFloat($"##DeathReplayZoom{idSuffix}", ref zoom, ReplayMinZoom, ReplayMaxZoom, $"{zoom:0.0}x"))
+            SetReplayZoom(idSuffix, zoom);
+        DrawSettingsTooltip("Zooms the replay view. You can also use the mouse wheel over the arena.");
+
+        ImGui.SetCursorScreenPos(toolbar.Names);
+        var names = configuration.ShowReplayPlayerNames;
+        if (DrawThemedCheckbox($"Names##DeathReplayShowNames{idSuffix}", ref names))
+            plugin.SetShowReplayPlayerNames(names);
+        DrawSettingsTooltip("Shows player names. Name Redaction still applies.");
+
+        ImGui.SetCursorScreenPos(toolbar.Classes);
+        var classes = configuration.ShowReplayPlayerJobs;
+        if (DrawThemedCheckbox($"Classes##DeathReplayShowJobs{idSuffix}", ref classes))
+            plugin.SetShowReplayPlayerJobs(classes);
+        DrawSettingsTooltip("Shows class and job abbreviations.");
+
+        ImGui.SetCursorScreenPos(toolbar.Trails);
+        var trails = configuration.ShowReplayTrails;
+        if (DrawThemedCheckbox($"Trails##DeathReplayTrails{idSuffix}", ref trails))
+            plugin.SetShowReplayTrails(trails);
+        DrawSettingsTooltip("Shows recent movement trails behind actors.");
+
+        ImGui.PopStyleColor();
+        ImGui.SetCursorScreenPos(cursorBefore);
     }
 
     private static bool IsMouseInsideRect(Vector2 start, Vector2 size)
@@ -13031,7 +12956,6 @@ public sealed partial class RecapWindow : Window, IDisposable
     private static void DrawReplayWorldMarkers(
         ImDrawListPtr drawList,
         IReadOnlyList<ReplayWorldMarkerSnapshot> worldMarkers,
-        float opacity,
         Vector2 canvasStart,
         Vector2 canvasSize,
         float minX,
@@ -13041,7 +12965,7 @@ public sealed partial class RecapWindow : Window, IDisposable
         float zoom,
         Vector2 pan)
     {
-        opacity = Math.Clamp(opacity, Plugin.MinReplayWorldMarkerOpacity, Plugin.MaxReplayWorldMarkerOpacity);
+        const float opacity = 0.75f;
         foreach (var marker in worldMarkers)
         {
             var center = ReplayWorldPointToScreen(marker.X, marker.Z, canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan);
@@ -18148,16 +18072,6 @@ public sealed partial class RecapWindow : Window, IDisposable
             Plugin.MainWindowMaxBackgroundOpacity);
     }
 
-    private float GetReplayWorldMarkerOpacity()
-    {
-        return Math.Clamp(
-            configuration.ReplayWorldMarkerOpacity <= 0.0f
-                ? Plugin.DefaultReplayWorldMarkerOpacity
-                : configuration.ReplayWorldMarkerOpacity,
-            Plugin.MinReplayWorldMarkerOpacity,
-            Plugin.MaxReplayWorldMarkerOpacity);
-    }
-
     private static Vector4 WithBackgroundOpacity(Vector4 color, float opacity)
     {
         return color with
@@ -19831,7 +19745,29 @@ public sealed partial class RecapWindow : Window, IDisposable
                     if (bullet.Highlight)
                         DrawHighlightedChangelogBullet(bullet.Text);
                     else
+                    {
                         DrawWrappedBullet(bullet.Text);
+                        if (bullet.BoldPrefix is { } prefix)
+                        {
+                            // Overprint the leading words to match the weight of a bold label.
+                            var start = ImGui.GetItemRectMin();
+                            var width = ImGui.GetItemRectSize().X;
+                            ImGui.GetWindowDrawList().AddText(ImGui.GetFont(), ImGui.GetFontSize(),
+                                start + new Vector2(1, 0), ImGui.GetColorU32(ImGuiCol.Text), prefix, MathF.Max(1, width));
+                        }
+                    }
+                    if (bullet.ImageBelow is { } image)
+                    {
+                        // A separate ImGui item keeps the emoji on its own line after wrapped text.
+                        var size = new Vector2(ImGui.GetTextLineHeight() * 1.5f);
+                        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + ImGui.GetTreeNodeToLabelSpacing());
+                        var texture = Plugin.TextureProvider.GetFromManifestResource(typeof(StableReleaseNotes).Assembly,
+                            $"BetterDeaths.Changelog.{image}.png");
+                        if (texture.GetWrapOrDefault() is { } wrap)
+                            ImGui.Image(wrap.Handle, size);
+                        else
+                            ImGui.Dummy(size);
+                    }
                 }
                 ImGui.Spacing();
             }

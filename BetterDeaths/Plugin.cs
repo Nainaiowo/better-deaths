@@ -83,7 +83,7 @@ public sealed partial class Plugin : IDalamudPlugin
     private const string RecordedPullDetailMigrationTempSuffix = ".migration.tmp";
     private const int RecordedPullHistorySchemaVersion = 3;
     private const int RecordedPullIndexSchemaVersion = 7;
-    private const int CurrentConfigurationVersion = 7;
+    private const int CurrentConfigurationVersion = 8;
     internal const int PullGroupColorPaletteSize = 8;
     private static readonly TimeSpan RecentPullGroupRestoreWindow = TimeSpan.FromHours(3);
     private const int RecordedPullHistoryRollingBackupCount = 5;
@@ -264,9 +264,6 @@ public sealed partial class Plugin : IDalamudPlugin
     public const float DefaultMainWindowBackgroundOpacity = 0.85f;
     public const float MinWidgetIconSize = 12.0f;
     public const float MaxWidgetIconSize = 32.0f;
-    public const float MinReplayWorldMarkerOpacity = 0.15f;
-    public const float MaxReplayWorldMarkerOpacity = 1.0f;
-    public const float DefaultReplayWorldMarkerOpacity = 0.75f;
     private static readonly TimeSpan FatalSequenceStartBuffer = TimeSpan.FromMilliseconds(750);
     private static readonly TimeSpan FatalSequenceEndBuffer = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan EffectResultActionMatchWindow = TimeSpan.FromSeconds(2);

@@ -420,17 +420,6 @@ public sealed partial class Plugin
         SaveConfiguration();
     }
 
-    public void SetShowReplayPlayerHp(bool show)
-    {
-        if (Configuration.ShowReplayPlayerHp == show)
-        {
-            return;
-        }
-
-        Configuration.ShowReplayPlayerHp = show;
-        SaveConfiguration();
-    }
-
     public void SetReplayActiveEffectsMode(ReplayActiveEffectsMode mode)
     {
         mode = Enum.IsDefined(mode) ? mode : ReplayActiveEffectsMode.Mitigations;
@@ -440,15 +429,6 @@ public sealed partial class Plugin
         }
 
         Configuration.ReplayActiveEffectsDisplayMode = mode;
-        SaveConfiguration();
-    }
-
-    public void SetReplayWorldMarkerOpacity(float opacity)
-    {
-        Configuration.ReplayWorldMarkerOpacity = Math.Clamp(
-            opacity,
-            MinReplayWorldMarkerOpacity,
-            MaxReplayWorldMarkerOpacity);
         SaveConfiguration();
     }
 
@@ -722,6 +702,12 @@ public sealed partial class Plugin
 
         changed |= NormalizePartyCooldownConfiguration();
         changed |= NormalizePartyFoodConfiguration();
+
+        if (loadedConfigurationVersion < 8 || !float.IsFinite(Configuration.ReplayCanvasSide) || Configuration.ReplayCanvasSide <= 0.0f)
+        {
+            Configuration.ReplayCanvasSide = Configuration.DefaultReplayCanvasSide;
+            changed = true;
+        }
 
         var replayActiveEffectsSplitRatio = Math.Clamp(Configuration.ReplayActiveEffectsSplitRatio, 0.2f, 0.8f);
         if (!float.IsFinite(Configuration.ReplayActiveEffectsSplitRatio) ||

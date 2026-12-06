@@ -197,9 +197,9 @@ public sealed partial class Configuration : IPluginConfiguration
 
     public bool ShowReplayPlayerJobs { get; set; } = true;
 
-    public bool ShowReplayPlayerHp { get; set; }
+    internal const float DefaultReplayCanvasSide = 470.0f;
 
-    public float ReplayCanvasSide { get; set; }
+    public float ReplayCanvasSide { get; set; } = DefaultReplayCanvasSide;
 
     public float WtfDigAnalyzerMapSide { get; set; }
 
@@ -271,8 +271,6 @@ public sealed partial class Configuration : IPluginConfiguration
     public float ReplayPartyHpPanelWidth { get; set; }
 
     public float ReplayPartyHpPanelHeight { get; set; }
-
-    public float ReplayWorldMarkerOpacity { get; set; } = 0.75f;
 
     public bool UseCustomPullGroupColors { get; set; }
 

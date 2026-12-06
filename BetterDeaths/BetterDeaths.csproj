@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>1.0.0.84</Version>
+    <Version>1.0.0.85</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Platforms>x64</Platforms>
     <Nullable>enable</Nullable>
@@ -16,6 +16,7 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="StableReleaseNotes.json" LogicalName="BetterDeaths.StableReleaseNotes.json" />
+    <EmbeddedResource Include="Assets/Changelog/Sideeye.png" LogicalName="BetterDeaths.Changelog.Sideeye.png" />
     <EmbeddedResource Include="DamageParsing/PeriodicCalibrationCatalog.json" LogicalName="BetterDeaths.DamageParsing.PeriodicCalibrationCatalog.json" />
     <EmbeddedResource Include="DamageParsing/GamePotencies.json" LogicalName="BetterDeaths.DamageParsing.GamePotencies.json" />
     <EmbeddedResource Include="TutorialSamples/review-replay-pull.json.gz" LogicalName="BetterDeaths.TutorialSamples.review-replay-pull.json.gz" />

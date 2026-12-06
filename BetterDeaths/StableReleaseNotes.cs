@@ -7,7 +7,7 @@ namespace BetterDeaths;
 internal sealed record StableReleaseNotes(string Version, StableReleaseNotes.Section[] Sections)
 {
     internal sealed record Section(string Title, Bullet[] Bullets);
-    internal sealed record Bullet(string Text, bool Highlight = false);
+    internal sealed record Bullet(string Text, bool Highlight = false, string? BoldPrefix = null, string? ImageBelow = null);
 
     public static IReadOnlyList<StableReleaseNotes> History { get; } = Load();
 

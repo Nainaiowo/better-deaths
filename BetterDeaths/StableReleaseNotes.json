@@ -1,5 +1,24 @@
 [
   {
+    "Version": "1.0.0.85",
+    "Sections": [
+      {
+        "Title": "Blizzard III bait positions",
+        "Bullets": [
+          { "Text": "During Stomp-a-Mole in DMU P3, we now correctly display the Blizzard III baits. This was a long-standing bug that we left untouched while we worked on other features. Apologies for the delay, and broken replay." }
+        ]
+      },
+      {
+        "Title": "Replay controls",
+        "Bullets": [
+          { "Text": "Names, Classes, and Trails now sit beside the zoom slider. They wrap onto another row when space is tight.", "BoldPrefix": "Names, Classes, and Trails" },
+          { "Text": "Party HP and shields appear automatically whenever the replay has party data. Waymarks use a fixed 75% opacity.", "BoldPrefix": "Party HP and shields" },
+          { "Text": "Fit to Width has been removed. Your replay arena will regress to a pre-set 470x470. Feel free to resize it. This is happening due to the fact that we made a poor design choice and needed to roll users back that had clicked it in curiosity and got stuck with a window that was overly big and uninteractable. Apologies on that end..", "BoldPrefix": "Fit to Width", "ImageBelow": "Sideeye" }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.84",
     "Sections": [
       {
@@ -29,7 +48,7 @@
       {
         "Title": "Replay",
         "Bullets": [
-          { "Text": "Play/Pause, the clock, playback speed, and the timeline stay at the bottom of the viewer while you scroll. Choose Fit to width below the arena to use the full width of the viewer, or drag a corner to save a size you like.", "Highlight": true },
+          { "Text": "Play/Pause, the clock, playback speed, and the timeline stay at the bottom of the viewer while you scroll. Drag a corner of the replay arena to save a size you like.", "Highlight": true },
           { "Text": "Hover over the timeline to preview a time, click to jump there, or hold Shift while dragging for 10× finer control. Death markers now sit above the track. Click a skull to watch the 30-second lead-up, or scrub directly beneath it to choose your own moment." }
         ]
       },

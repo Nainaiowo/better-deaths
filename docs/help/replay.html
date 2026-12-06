@@ -77,7 +77,7 @@
     </aside>
 
     <main id="main-content">
-      <section id="replay" class="guide-section searchable" data-search-title="Death Replay" data-search-keywords="replay playback scrub death markers skull speed trails arena positions movement mechanics party hp active effects debuffs mitigation zoom pan resize names classes waymark opacity focus beta">
+      <section id="replay" class="guide-section searchable" data-search-title="Death Replay" data-search-keywords="replay playback scrub death markers skull speed trails arena positions movement mechanics party hp active effects debuffs mitigation zoom pan resize names classes waymarks focus beta">
         <div class="section-heading">
           <div class="heading-line"><p class="eyebrow">Replay</p><span class="status-badge">Beta</span></div>
           <h1 class="page-title">See the pull in motion</h1>
@@ -90,7 +90,7 @@
           </article>
           <article>
             <h3>Party HP</h3>
-            <p><strong>Show HP</strong> opens its own resizable Party HP panel outside the arena, separate from Active Effects. It shows job icon, name, HP percentage, and shields, synchronized with replay time.</p>
+            <p>The resizable Party HP panel appears automatically when the replay has party data. It shows job icons, names, HP, and shields at the selected time.</p>
           </article>
           <article>
             <h3>Active Effects</h3>
@@ -112,7 +112,7 @@
         <div class="topic-grid">
           <article>
             <h3>Resize</h3>
-            <p>Drag an arena corner to save a size, or choose <strong>Fit to width</strong> below the arena to fill the viewer as you resize it. The status panels keep their own sizes.</p>
+            <p>Drag any corner of the replay arena to resize it. Better Deaths remembers the size you choose. The status panels keep their own sizes.</p>
           </article>
           <article>
             <h3>Zoom and pan</h3>
@@ -123,16 +123,16 @@
             <p>Click a player token to keep that actor's label visible. Click empty arena space to clear the focus.</p>
           </article>
           <article>
-            <h3>Labels and waymarks</h3>
-            <p>Enable <strong>Trails</strong> below the arena to show each actor’s recent movement.</p>
-            <p><strong>Show names</strong> respects Name Redaction. <strong>Show classes</strong> adds job abbreviations. World marker opacity changes A/B/C/D and 1/2/3/4 visibility.</p>
+            <h3>Labels and trails</h3>
+            <p>Use <strong>Names</strong>, <strong>Classes</strong>, and <strong>Trails</strong> beside the zoom slider to choose what appears on the arena.</p>
+            <p><strong>Names</strong> respects Name Redaction. <strong>Classes</strong> shows job abbreviations. <strong>Trails</strong> shows recent movement.</p>
           </article>
         </div>
 
         <h3 class="subheading">Party HP and Active Effects</h3>
         <div class="setting-table labeled">
           <div class="setting-row"><strong>Enough side space</strong><span>Party HP and Active Effects stack vertically beside the arena as separate, independently resizable panels.</span></div>
-          <div class="setting-row"><strong>Limited side space</strong><span>The separate panels move below the arena. They never move inside it, and enabling Show HP does not combine them into an arena overlay.</span></div>
+          <div class="setting-row"><strong>Limited side space</strong><span>Party HP and Active Effects move below the arena.</span></div>
           <div class="setting-row"><strong>Party HP</strong><span>Shows job icon, redacted or captured name, HP percentage, shield percentage, and a synchronized HP/shield bar. Dead players show 0.</span></div>
           <div class="setting-row"><strong>Mits mode</strong><span>Shows active captured mitigation, its owner, remaining time, and related child effects when available.</span></div>
           <div class="setting-row"><strong>Debuffs mode</strong><span>Shows every active captured player debuff, stacks, owner, and remaining duration when one exists. Untimed debuffs disappear when the removal was captured.</span></div>
