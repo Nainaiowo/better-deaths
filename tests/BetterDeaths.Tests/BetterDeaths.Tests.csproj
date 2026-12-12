@@ -12,6 +12,7 @@
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="6.0.4" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.2" />
     <PackageReference Include="Lumina" Version="7.6.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
@@ -50,6 +51,8 @@
     <Compile Include="../../BetterDeaths/OverworldDamageEncounterState.cs" Link="OverworldDamageEncounterState.cs" />
     <Compile Include="../../BetterDeaths/CustomizeLayoutPolicy.cs" Link="CustomizeLayoutPolicy.cs" />
     <Compile Include="../../BetterDeaths/HudLayoutPolicy.cs" Link="HudLayoutPolicy.cs" />
+    <Compile Include="../../BetterDeaths/StatusInfo.cs" Link="StatusInfo.cs" />
+    <Compile Include="../../BetterDeaths/GcdTinctureHistory.cs" Link="GcdTinctureHistory.cs" />
     <Compile Include="../../BetterDeaths/GcdTimelineHistory.cs" Link="GcdTimelineHistory.cs" />
     <Compile Include="../../BetterDeaths/GcdPetAction.cs" Link="GcdPetAction.cs" />
     <Compile Include="../../BetterDeaths/GcdHistoryStrip.cs" Link="GcdHistoryStrip.cs" />
@@ -141,6 +144,8 @@
     <Compile Include="../../BetterDeaths/ReplayBoundsInference.cs" Link="ReplayBoundsInference.cs" />
     <Compile Include="../../BetterDeaths/ReplayDebuffTimeline.cs" Link="ReplayDebuffTimeline.cs" />
     <Compile Include="../../BetterDeaths/ReplayDebuffSourceCorrectionPolicy.cs" Link="ReplayDebuffSourceCorrectionPolicy.cs" />
+    <Compile Include="../../BetterDeaths/ReplayHitboxes.cs" Link="ReplayHitboxes.cs" />
+    <EmbeddedResource Include="../../BetterDeaths/ReplayHitboxes.json" LogicalName="BetterDeaths.ReplayHitboxes.json" />
     <Compile Include="../../BetterDeaths/ReplayMechanicCatalog.cs" Link="ReplayMechanicCatalog.cs" />
     <Compile Include="../../BetterDeaths/BossModUltimateCatalog.Generated.cs" Link="BossModUltimateCatalog.Generated.cs" />
     <Compile Include="../../BetterDeaths/ReplayEncounterModules.cs" Link="ReplayEncounterModules.cs" />
@@ -164,6 +169,9 @@
     <Compile Include="../../BetterDeaths/MitigationUseTracker.cs" Link="MitigationUseTracker.cs" />
     <Compile Include="../../BetterDeaths/PossibleMitigationTimingPolicy.cs" Link="PossibleMitigationTimingPolicy.cs" />
     <Compile Include="../../BetterDeaths/MitigationReviewPresentation.cs" Link="MitigationReviewPresentation.cs" />
+    <Compile Include="../../BetterDeaths/WtfDig/FflogsWaymarkReplay.cs" Link="WtfDig/FflogsWaymarkReplay.cs" />
+    <Compile Include="../../BetterDeaths/WtfDig/FflogsDeathReview.cs" Link="WtfDig/FflogsDeathReview.cs" />
+    <Compile Include="../../BetterDeaths/WtfDig/FflogsAccount.cs" Link="WtfDig/FflogsAccount.cs" />
     <Compile Include="../../BetterDeaths/WtfDig/FflogsModels.cs" Link="WtfDig/FflogsModels.cs" />
     <Compile Include="../../BetterDeaths/WtfDig/FflogsClient.cs" Link="WtfDig/FflogsClient.cs" />
     <Compile Include="../../BetterDeaths/WtfDig/LocalPullEventSource.cs" Link="WtfDig/LocalPullEventSource.cs" />

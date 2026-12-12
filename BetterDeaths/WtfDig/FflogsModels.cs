@@ -27,6 +27,9 @@ internal sealed class FflogsZone
     public string Name { get; init; } = string.Empty;
 }
 
+internal sealed record FflogsMap(int Id);
+internal sealed record FflogsWaymark(int Icon, double? X, double? Y, int MapId, double? StartTime, double? EndTime);
+
 internal sealed class FflogsFight
 {
     public int Id { get; init; }
@@ -38,6 +41,7 @@ internal sealed class FflogsFight
     public double EndTime { get; init; }
     public double? FightPercentage { get; init; }
     public IReadOnlyList<int>? FriendlyPlayers { get; init; }
+    public IReadOnlyList<FflogsMap> Maps { get; init; } = [];
     public IReadOnlyList<FflogsPhaseTransition>? PhaseTransitions { get; init; }
 
     [JsonIgnore]
@@ -68,11 +72,14 @@ internal sealed class FflogsActor
 
 internal sealed class FflogsResources
 {
-    public long HitPoints { get; init; }
+    public long HitPoints { get => field; init { field = value; HasHitPoints = true; } }
+    [JsonIgnore] public bool HasHitPoints { get; private set; }
     public long MaxHitPoints { get; init; }
     public long? Mp { get; init; }
-    public double X { get; init; }
-    public double Y { get; init; }
+    public double X { get => field; init { field = value; HasX = true; } }
+    public double Y { get => field; init { field = value; HasY = true; } }
+    [JsonIgnore] public bool HasX { get; private set; }
+    [JsonIgnore] public bool HasY { get; private set; }
     public double Facing { get => field; init { field = value; HasFacing = true; } }
     [JsonIgnore]
     public bool HasFacing { get; private set; }
@@ -98,6 +105,8 @@ internal sealed class FflogsEvent
     public long? PacketID { get; init; }
     public int? Fight { get; init; }
     public int? HitType { get; init; }
+    // Damage carries a flag. CombatantInfo uses the same key for the player's numeric direct-hit stat.
+    [JsonConverter(typeof(FflogsDirectHitConverter))]
     public bool? DirectHit { get; init; }
     public bool? Tick { get; init; }
     public bool? Simulated { get; init; }
@@ -116,6 +125,23 @@ internal sealed class FflogsEvent
 
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? AdditionalData { get; init; }
+}
+
+internal sealed class FflogsDirectHitConverter : JsonConverter<bool?>
+{
+    public override bool? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => reader.TokenType switch
+    {
+        JsonTokenType.True => true,
+        JsonTokenType.False => false,
+        JsonTokenType.Null or JsonTokenType.Number => null,
+        _ => throw new JsonException("Invalid FFLogs directHit value."),
+    };
+
+    public override void Write(Utf8JsonWriter writer, bool? value, JsonSerializerOptions options)
+    {
+        if (value is { } direct) writer.WriteBooleanValue(direct);
+        else writer.WriteNullValue();
+    }
 }
 
 internal enum FflogsEventDataType

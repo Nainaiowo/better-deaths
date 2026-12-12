@@ -124,7 +124,9 @@ public sealed partial class Plugin
         uint ShieldHp,
         uint MaxHp,
         bool IsDead,
-        bool IsTargetable);
+        bool IsTargetable,
+        float HitboxRadius = 0,
+        uint BattleNpcBaseId = 0);
 
     private sealed record RawStatusSnapshot(
         uint StatusId,
@@ -306,12 +308,26 @@ public sealed partial class Plugin
             var green = false;
             var splitHeal = false;
             var personal = false;
+            var tincture = false;
+            if (header->ActionType == (byte)ActionType.Item && effects != null && targetEntityIds != null)
+                for (var i = 0; i < Math.Min((int)header->NumTargets, MaxActionEffectTargets); i++)
+                    if (GetEntityIdFromRawTargetId(targetEntityIds[i]) == casterEntityId &&
+                        GcdStatusReader.AppliesTincture(effects[i].Effects))
+                    {
+                        GcdHistory.Tinctures.ObserveItem(casterEntityId, header->ActionId, now);
+                        break;
+                    }
             if (header->ActionType == (byte)ActionType.Action)
             {
                 try { (inBuffs, green, splitHeal) = GcdUseBorders(casterEntityId, casterPtr, header->ActionId, effects, targetEntityIds, header->NumTargets); }
                 catch (Exception ex) { Log.Debug(ex, "Could not read GCD damage and healing highlights."); }
                 try
                 {
+                    var remaining = casterPtr != null && casterPtr->EntityId == casterEntityId
+                        ? GcdStatusReader.TinctureSeconds(casterPtr->GetStatusManager(), casterPtr) : 0;
+                    if (remaining > 0)
+                        GcdHistory.Tinctures.Observe(casterEntityId, now, null, remaining, gain: true);
+                    tincture = GcdHistory.Tinctures.AtAction(casterEntityId, CurrentServerFrameTiming?.SeenAtUtc, remaining > 0);
                     personal = GcdUseHasPersonalBuff(casterEntityId, casterPtr, header->ActionId, now,
                         effects, targetEntityIds, header->NumTargets);
                     if (header->ActionId == 25800 && gcdBuffContext.Player == casterEntityId)
@@ -320,7 +336,7 @@ public sealed partial class Plugin
                 catch (Exception ex) { Log.Debug(ex, "Could not read personal buffs for a GCD history action."); }
             }
             GcdHistory.Finish(casterEntityId, header->ActionId, header->ActionType == (byte)ActionType.Item,
-                now, header->SourceSequence, header->GlobalSequence, inRaidBuffs: inBuffs, inPersonalBuffs: personal, inHealingBuffs: green, splitHeal: splitHeal);
+                now, header->SourceSequence, header->GlobalSequence, inRaidBuffs: inBuffs, inPersonalBuffs: personal, inHealingBuffs: green, splitHeal: splitHeal, inTincture: tincture);
         }
         else if (header != null && header->ActionType != (byte)ActionType.Item)
         {
@@ -1011,7 +1027,9 @@ public sealed partial class Plugin
                     CalculateShieldHp(battleNpc, battleNpc.MaxHp),
                     battleNpc.MaxHp,
                     battleNpc.IsDead || battleNpc.CurrentHp == 0,
-                    battleNpc.IsTargetable);
+                    battleNpc.IsTargetable,
+                    float.IsFinite(battleNpc.HitboxRadius) ? battleNpc.HitboxRadius : 0,
+                    battleNpc.BaseId);
                 return IsUsableReplayPosition(battleNpc.Position);
             }
         }

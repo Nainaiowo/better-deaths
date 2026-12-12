@@ -88,6 +88,7 @@ internal interface IReplayEncounterModule
 
 internal static class ReplayEncounterModules
 {
+    internal const uint TerritoryDancingMadUltimate = 1363;
     internal const string DmuP2PathOfLightActivationRawEventKind = "dmu-p2-path-of-light-activation";
     internal const string DmuP2ForsakenTargetRawEventKind = "dmu-p2-forsaken-target";
     internal const string DmuP2ForsakenCloneDropRawEventKind = "dmu-p2-forsaken-clone-drop";
@@ -186,7 +187,7 @@ internal static class ReplayEncounterModules
 
     public static bool IsDancingMadUltimate(uint territoryId)
     {
-        return territoryId == DmuReplayEncounterModule.TerritoryDancingMadUltimate;
+        return territoryId == TerritoryDancingMadUltimate;
     }
 
     internal static bool IsDmuP2ForsakenCloneDropAction(uint actionId)
@@ -713,7 +714,7 @@ internal static class ReplayEncounterModules
 
     private sealed class DmuReplayEncounterModule : IReplayEncounterModule
     {
-        public const uint TerritoryDancingMadUltimate = 1363;
+
         private const uint PathOfLightActionId = 47806;
         private const uint SpelldriverActionId = 47808;
         private const uint SpellscatterActionId = 47809;

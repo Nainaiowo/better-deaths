@@ -24,6 +24,24 @@ internal static class ReplayStatusPanelPolicy
             (hasPartyHp && hasMitigation ? panelGap : 0.0f);
     }
 
+    public static float ReserveSidebar(float canvasSide, float availableWidth, float minimumCanvas,
+        float minimumPanelWidth, float preferredPanelWidth, float gap)
+    {
+        var roomForPanel = availableWidth - minimumCanvas - gap;
+        if (roomForPanel < minimumPanelWidth)
+            return canvasSide;
+
+        var panelWidth = Math.Clamp(preferredPanelWidth, minimumPanelWidth,
+            MathF.Max(minimumPanelWidth, MathF.Min(roomForPanel, availableWidth * 0.40f)));
+        return MathF.Min(canvasSide, availableWidth - panelWidth - gap);
+    }
+
+    public static float GetSidebarTop(float canvasTop, float canvasSide, float panelHeight, float viewportTop, float viewportHeight)
+    {
+        var top = viewportTop - MathF.Max(0, panelHeight - viewportHeight);
+        return Math.Clamp(top, canvasTop, canvasTop + MathF.Max(0, canvasSide - panelHeight));
+    }
+
     public static bool PlaceBelowCanvas(float availableWidth, float canvasSide, float minimumPanelWidth, float gap) =>
         availableWidth - canvasSide - gap < minimumPanelWidth;
 

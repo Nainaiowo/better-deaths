@@ -2600,6 +2600,8 @@ public sealed partial class Plugin
             pose.IsTargetable)
         {
             SampleSource = pose.SampleSource,
+            HitboxRadius = pose.HitboxRadius,
+            BattleNpcBaseId = pose.BattleNpcBaseId,
         };
         return true;
     }
@@ -3461,6 +3463,8 @@ public sealed partial class Plugin
                 battleNpc.IsTargetable)
             {
                 SampleSource = ReplayPositionSampleSource.PeriodicEnemyObject,
+                HitboxRadius = float.IsFinite(battleNpc.HitboxRadius) ? battleNpc.HitboxRadius : 0,
+                BattleNpcBaseId = battleNpc.BaseId,
             });
         }
 
@@ -3472,7 +3476,7 @@ public sealed partial class Plugin
                 .OrderByDescending(snapshot => snapshot.IsTargetable)
                 .ThenByDescending(snapshot => snapshot.MaxHp)
                 .ThenBy(snapshot => snapshot.ActorName, StringComparer.OrdinalIgnoreCase)
-                .Take(MaxReplayEnemyActors)
+                .Where((snapshot, index) => snapshot.IsTargetable || index < MaxReplayEnemyActors)
                 .ToList(),
             mechanicSnapshots);
     }
@@ -3832,6 +3836,8 @@ public sealed partial class Plugin
             existing.MaxHp == snapshot.MaxHp &&
             existing.IsDead == snapshot.IsDead &&
             existing.IsTargetable == snapshot.IsTargetable &&
+            existing.HitboxRadius == snapshot.HitboxRadius &&
+            existing.BattleNpcBaseId == snapshot.BattleNpcBaseId &&
             Vector3.Distance(
                 new Vector3(existing.X, existing.Y, existing.Z),
                 new Vector3(snapshot.X, snapshot.Y, snapshot.Z)) <= 0.03f &&

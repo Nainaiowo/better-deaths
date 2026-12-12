@@ -882,7 +882,7 @@ public sealed partial class RecapWindow
         string value, bool isCharge, bool paired)
     {
         var layout = PartyCooldownLayout.FitNumber(size, previewScale, GetPartyCooldownNumberInk(value), isCharge, paired, fontSizePercent);
-        DrawOutlinedPartyCooldownText(draw, position + layout.TextOrigin, value, layout.FontSize, layout.Outline, emphasizeNumber: true);
+        DrawOutlinedHudText(draw, partyCooldownDrawFont, position + layout.TextOrigin, value, layout.FontSize, layout.Outline, emphasizeNumber: true);
     }
 
     private unsafe (Vector2 Min, Vector2 Max) GetPartyCooldownNumberInk(string value)
@@ -982,19 +982,19 @@ public sealed partial class RecapWindow
             partyCooldownTextMeasurements[value] = baseSize;
         }
         var measured = baseSize * (fontSize / partyCooldownDrawFontSize);
-        DrawOutlinedPartyCooldownText(draw, center - measured * .5f, value, fontSize, PartyCooldownLayout.TextOutlineWidth(fontSize, outlineScale));
+        DrawOutlinedHudText(draw, partyCooldownDrawFont, center - measured * .5f, value, fontSize, PartyCooldownLayout.TextOutlineWidth(fontSize, outlineScale));
     }
 
-    private void DrawOutlinedPartyCooldownText(ImDrawListPtr draw, Vector2 position, string value, float fontSize, float outline,
+    private static void DrawOutlinedHudText(ImDrawListPtr draw, ImFontPtr font, Vector2 position, string value, float fontSize, float outline,
         bool emphasizeNumber = false)
     {
         for (var y = -1; y <= 1; y++)
             for (var x = -1; x <= 1; x++)
                 if ((x != 0 || y != 0) && (!emphasizeNumber || x == 0 || y == 0))
-                    draw.AddText(partyCooldownDrawFont, fontSize, position + new Vector2(x, y) * outline, 0xFF000000, value);
-        draw.AddText(partyCooldownDrawFont, fontSize, position, 0xFFFFFFFF, value);
+                    draw.AddText(font, fontSize, position + new Vector2(x, y) * outline, 0xFF000000, value);
+        draw.AddText(font, fontSize, position, 0xFFFFFFFF, value);
         // Reinforce the white number without widening the glyph.
         if (emphasizeNumber)
-            draw.AddText(partyCooldownDrawFont, fontSize, position, 0xFFFFFFFF, value);
+            draw.AddText(font, fontSize, position, 0xFFFFFFFF, value);
     }
 }

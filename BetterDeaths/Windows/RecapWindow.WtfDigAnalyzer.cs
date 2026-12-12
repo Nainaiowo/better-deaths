@@ -31,7 +31,7 @@ public sealed partial class RecapWindow
         new(1.0f, 1.0f),
     ];
 
-    private readonly WtfDigAnalyzerController wtfDigAnalyzer = new();
+    private readonly WtfDigAnalyzerController wtfDigAnalyzer;
     private long? selectedWtfDigLocalPullNumber;
     private long? selectedWtfDigLocalPullCapturedAtTicks;
     private int selectedForsakenResolution;
@@ -223,7 +223,7 @@ public sealed partial class RecapWindow
         }
         else
         {
-            DrawWtfDigMutedWrapped("Analyzing sends the FFLogs report code to WTF.DIG's service, which retrieves the requested log data from FFLogs.");
+            DrawWtfDigMutedWrapped("Report imports use your connected FFLogs account.");
             DrawWtfDigMutedWrapped("FFLogs position snapshots are estimates. Use the original log and recording as the source of truth.");
         }
     }
@@ -376,6 +376,7 @@ public sealed partial class RecapWindow
 
     private void DrawWtfDigReportInput(WtfDigAnalyzerViewState state)
     {
+        if (!fflogsAccount.Connected) { DrawMutedWrappedText("Connect your FFLogs account in Options → Allow FFLogs imports."); return; }
         var input = state.Input;
         var buttonWidth = MathF.Max(86.0f, GetThemedActionButtonWidth(state.Loading ? "Loading..." : "Analyze"));
         var availableWidth = ImGui.GetContentRegionAvail().X;
@@ -3043,10 +3044,9 @@ public sealed partial class RecapWindow
     private static string ForsakenSlotName(int index) => new[] { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }[Math.Clamp(index, 0, 7)];
 }
 
-internal sealed class WtfDigAnalyzerController : IDisposable
+internal sealed class WtfDigAnalyzerController(FflogsClient client) : IDisposable
 {
     private readonly object sync = new();
-    private readonly FflogsClient client = new();
     private IWtfDigEventSource? activeEventSource;
     private PullDeathSnapshot? pendingLocalPull;
     private CancellationTokenSource? cancellation;
@@ -3342,7 +3342,7 @@ internal sealed class WtfDigAnalyzerController : IDisposable
             generation++;
         }
 
-        client.Dispose();
+
     }
 
     private async Task<WtfDigOperationResult> LoadLocalPullAsync(

@@ -103,7 +103,7 @@ internal sealed unsafe class GcdHudNode : IDisposable
     private float height;
     private bool editable, disposed;
     private Vector2 paintedSize;
-    private readonly record struct Picture(int Actions, int Buffs, GcdClip LatestClip, Vector2 Size,
+    private readonly record struct Picture(int Actions, int Buffs, int Tinctures, GcdClip LatestClip, Vector2 Size,
         int IconSize, int WeaveSize, int Seconds, int Transparency, int PetIndicatorOpacity, BetterDeathsUiTheme Theme,
         bool Editable, Vector2? InspectAt, float FontSize);
     private readonly GcdPaintClock<Picture> clock = new();
@@ -154,6 +154,7 @@ internal sealed unsafe class GcdHudNode : IDisposable
         var c = plugin.Configuration;
         var clips = plugin.GcdClips;
         var key = new Picture(plugin.GcdHistory.Revision, strip ? 0 : plugin.GcdBuffs.Revision,
+            strip ? 0 : plugin.GcdHistory.Tinctures.Revision,
             strip || clips.Count == 0 ? default : clips[^1], new(Width, height),
             strip ? c.GcdHistoryIconSize : c.GcdIconSize, strip ? c.GcdHistoryWeaveSize : 0,
             strip ? c.GcdHistoryBreakSeconds : c.GcdHistorySeconds, c.GcdBackgroundTransparency,

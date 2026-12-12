@@ -5,6 +5,7 @@ namespace BetterDeaths;
 
 internal readonly record struct GcdBuff(uint Id, bool Enemy, bool Personal = false)
 {
+    internal const ushort Medicated = 0x31;
     internal bool IsActiveRaidBuff(float secondsLeft) => float.IsFinite(secondsLeft) && secondsLeft > 0 && Burst;
     // Party-wide burst effects or offensive raid debuffs on an enemy, never personal/partner buffs.
     internal bool Burst => Enemy

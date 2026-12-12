@@ -1,5 +1,55 @@
 [
   {
+    "Version": "1.0.0.86",
+    "Sections": [
+      {
+        "Title": "Status Info",
+        "Bullets": [
+          { "Text": "Ever wished you could make your debuffs bigger without making everything else on your screen bigger, too?", "Highlight": true },
+          { "Text": "Status Info is a new addition to the HUD section, giving you greater control over how your character’s active effects are displayed.", "BoldPrefix": "Status Info" },
+          { "Text": "Customize icon sizes from 16–128 px and timer sizes independently from 8–48 px." },
+          { "Text": "Separate Enhancements, Enfeeblements, Conditional Enhancements, and Other effects into individually customizable bars." },
+          { "Text": "Adjust spacing, icons per row, positioning, and visibility for each group." },
+          { "Text": "Includes stack indicators, dispellable debuff indicators, hover tooltips, and a live customization preview." }
+        ]
+      },
+      {
+        "Title": "GCD Timeline & History — Tincture Windows",
+        "Bullets": [
+          { "Text": "Did you actually squeeze that last GCD into your potion window? Now you can find out.", "Highlight": true },
+          { "Text": "A violet indicator appears along the right edge of abilities used during your tincture window." },
+          { "Text": "The GCD Timeline now displays a dedicated tincture bar alongside the potion icon, making it easier to visualize your burst." },
+          { "Text": "Tincture indicators coexist with existing raid buff, personal buff, and healing indicators." }
+        ]
+      },
+      {
+        "Title": "Replay Improvements",
+        "Bullets": [
+          { "Text": "Enemy hitboxes are now visible in Replay, including encounters with multiple targetable enemies. Rings represent the enemy’s actual hitbox, with an additional indicator showing its facing direction.", "BoldPrefix": "Enemy hitboxes" },
+          { "Text": "Older recordings can also display hitboxes wherever sufficient encounter information is available." },
+          { "Text": "Party HP, shields, mitigations, and debuffs now remain accessible alongside larger replay arenas, following the viewport as you scroll." }
+        ]
+      },
+      {
+        "Title": "FFLogs Imports",
+        "Bullets": [
+          { "Text": "Forgot to have Better Deaths running during raid? We’ve got you covered.", "Highlight": true },
+          { "Text": "Import an FFLogs report directly into Review and investigate individual deaths using the available damage, healing, HP, shield, and mitigation history." },
+          { "Text": "Loading a report automatically opens the selected pull in Review." },
+          { "Text": "Supported Dancing Mad Ultimate pulls can be opened directly in the WTF.DIG analyzer." },
+          { "Text": "Setup instructions are available under Options → Allow FFLogs imports, using your own FFLogs account." },
+          { "Text": "Due to API limitations, imported pulls do not support Replay or What-if mitigation simulations. Please use the original FFLogs replay when reviewing imported encounters." }
+        ]
+      },
+      {
+        "Title": "DPS Meter",
+        "Bullets": [
+          { "Text": "Added Hide widget outside combat for those who prefer a cleaner HUD between pulls." }
+        ]
+      }
+    ]
+  },
+  {
     "Version": "1.0.0.85",
     "Sections": [
       {

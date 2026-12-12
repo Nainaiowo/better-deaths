@@ -452,6 +452,8 @@ public sealed partial class RecapWindow : Window, IDisposable
         ReplayStaticDisplayCacheKey Key,
         DateTime ReplayStartAtUtc,
         IReadOnlyList<ReplayPositionTrack> PositionTracks,
+        IReadOnlyDictionary<uint, float> CastRadii,
+        bool FinalPhaseRecorded,
         IReadOnlyList<ReplayMechanicSnapshot> Mechanics,
         DmuKefkaReplayTrack KefkaTrack,
         float MinOffset,
@@ -747,6 +749,11 @@ public sealed partial class RecapWindow : Window, IDisposable
         this.plugin = plugin;
         AllowBackgroundBlur = false;
         configuration = plugin.Configuration;
+        fflogsHttp = new() { Timeout = TimeSpan.FromSeconds(45) };
+        fflogsAccount = new(fflogsHttp, Plugin.PluginInterface.ConfigDirectory.FullName, configuration.AllowFflogsImports, configuration.FflogsPublicClientId);
+        reviewImportClient = new(fflogsHttp, WtfDig.FflogsClient.UserEndpoint, fflogsAccount.GetTokenAsync, () => fflogsAccount.SessionToken);
+        wtfDigAnalyzer = new(reviewImportClient);
+        damageParity = new(reviewImportClient);
         activeTheme = BetterDeathsThemeCatalog.GetTheme(configuration);
         showDebugTab = configuration.ShowDebugTab;
         showLightThemePicker = IsLightPanelTheme(BetterDeathsThemeCatalog.GetTheme(configuration.Theme));
@@ -759,8 +766,13 @@ public sealed partial class RecapWindow : Window, IDisposable
 
     public void Dispose()
     {
+        reviewImportCancellation.Cancel();
+        reviewImportCancellation.Dispose();
         wtfDigAnalyzer.Dispose();
         damageParity.Dispose();
+        fflogsAccount.Dispose();
+        reviewImportClient.Dispose();
+        fflogsHttp.Dispose();
     }
 
     public override void PreDraw()
@@ -1220,6 +1232,8 @@ public sealed partial class RecapWindow : Window, IDisposable
             MainPage.Widgets when hudSettingsView == HudSettingsView.DeathWidget => $"{HelpCenterUrl}widget.html#current-pull",
             MainPage.Widgets when hudSettingsView == HudSettingsView.PartyCooldowns => $"{HelpCenterUrl}cooldowns.html#party-cooldowns",
             MainPage.Widgets when hudSettingsView == HudSettingsView.FoodCheck => $"{HelpCenterUrl}foodcheck.html#food-check",
+            MainPage.Widgets when hudSettingsView == HudSettingsView.GcdTimeline => $"{HelpCenterUrl}gcd.html#gcd-timeline",
+            MainPage.Widgets when hudSettingsView == HudSettingsView.StatusInfo => $"{HelpCenterUrl}settings.html#status-info",
             MainPage.Widgets => $"{HelpCenterUrl}meter.html#meter",
             MainPage.Analyzer => $"{HelpCenterUrl}analyzer.html#analyzer",
             MainPage.Example => $"{HelpCenterUrl}index.html#first-review",
@@ -1580,6 +1594,7 @@ public sealed partial class RecapWindow : Window, IDisposable
 
     private void DrawDeathRecapTab()
     {
+        DrawReportReviewImport();
         var pulls = BuildDeathRecapReviewPulls();
         DrawReviewWorkspace(
             pulls,
@@ -1592,10 +1607,10 @@ public sealed partial class RecapWindow : Window, IDisposable
     private void DrawReplayPage()
     {
         var visiblePulls = GetVisibleRecordedPulls()
-            .Where(entry => entry.Summary.DeathCount > 0)
+            .Where(entry => entry.Summary.DeathCount > 0 || entry.Summary == importedReviewSummary)
             .ToList();
         var tutorialSelected = selectedReplayPullKey?.StartsWith("Recorded:0:", StringComparison.Ordinal) == true;
-        var hasRecordedDeathPulls = plugin.RecordedPulls.Any(summary => summary.DeathCount > 0);
+        var hasRecordedDeathPulls = importedReviewSummary is { DeathCount: > 0 } || plugin.RecordedPulls.Any(summary => summary.DeathCount > 0);
         if ((!hasRecordedDeathPulls || tutorialSelected) && !plugin.RecordedPullHistoryLoading &&
             TutorialSampleData.GetPullIfReady() is { } sample)
         {
@@ -1625,7 +1640,7 @@ public sealed partial class RecapWindow : Window, IDisposable
                 selectedEntry = visiblePulls[0];
             }
 
-            if (!TutorialSampleData.IsTutorialSummary(selectedEntry.Summary))
+            if (!TutorialSampleData.IsTutorialSummary(selectedEntry.Summary) && !selectedEntry.Summary.IsFflogsImport)
                 plugin.RetainLoadedRecordedPullDetails(selectedEntry.Summary);
 
             var available = ImGui.GetContentRegionAvail();
@@ -1656,7 +1671,7 @@ public sealed partial class RecapWindow : Window, IDisposable
                     "##ReplayViewer",
                     new Vector2(0.0f, available.Y),
                     () => DrawReplayViewer(selectedEntry.Summary),
-                    GuideTarget.ReplayViewer, scrollable: false);
+                    GuideTarget.ReplayViewer, scrollable: selectedEntry.Summary.IsFflogsImport);
                 return;
             }
 
@@ -1689,7 +1704,7 @@ public sealed partial class RecapWindow : Window, IDisposable
                 "##ReplayViewerStacked",
                 Vector2.Zero,
                 () => DrawReplayViewer(selectedEntry.Summary),
-                GuideTarget.ReplayViewer, scrollable: false);
+                GuideTarget.ReplayViewer, scrollable: selectedEntry.Summary.IsFflogsImport);
         });
     }
 
@@ -1801,7 +1816,8 @@ public sealed partial class RecapWindow : Window, IDisposable
     {
         return new ReviewPull(
             BuildRecordedPullKey(summary),
-            TutorialSampleData.IsTutorialSummary(summary) ? "Tutorial sample" : $"Pull {summary.PullNumber}",
+            TutorialSampleData.IsTutorialSummary(summary) ? "Tutorial sample" :
+                summary.IsFflogsImport ? summary.Reason : $"Pull {summary.PullNumber}",
             string.Empty,
             summary.PullNumber,
             summary.TerritoryId,
@@ -1818,6 +1834,12 @@ public sealed partial class RecapWindow : Window, IDisposable
 
     private void DrawReplayViewer(RecordedPullSummary summary)
     {
+        if (summary.IsFflogsImport)
+        {
+            ImGui.TextWrapped("The FFLogs API doesn’t provide all the data Better Deaths needs to replay this pull accurately. Please use the replay on FFLogs. Sorry for the inconvenience.");
+            return;
+        }
+
         var tutorial = TutorialSampleData.IsTutorialSummary(summary);
         var detail = tutorial ? TutorialSampleData.GetPullIfReady() : plugin.GetRecordedPullDetails(summary);
         var title = tutorial ? "Tutorial replay" : $"Pull {summary.PullNumber} Replay";
@@ -1904,8 +1926,7 @@ public sealed partial class RecapWindow : Window, IDisposable
         var maxVisibleOffset = timing.MaxVisibleOffset;
         var replayDisplay = GetReplayStaticDisplayCache(
             idSuffix,
-            pull.CapturedAtUtc.Ticks,
-            pull.TerritoryId,
+            pull,
             referenceAtUtc,
             referenceAtUtc,
             0.0f,
@@ -2411,7 +2432,7 @@ public sealed partial class RecapWindow : Window, IDisposable
         for (var i = 0; i < visibleRecordedPulls.Count; i++)
         {
             var summary = visibleRecordedPulls[i].Summary;
-            if (summary.DeathCount == 0 && !PendingDeathSelectionMatchesRecordedPull(summary))
+            if (summary.DeathCount == 0 && summary != importedReviewSummary && !PendingDeathSelectionMatchesRecordedPull(summary))
             {
                 continue;
             }
@@ -2421,13 +2442,13 @@ public sealed partial class RecapWindow : Window, IDisposable
                 string.Equals(recapReviewSelection.PullKey, key, StringComparison.Ordinal) ||
                 (!hasCurrentPull && recapReviewSelection.PullKey is null && i == 0) ||
                 PendingDeathSelectionMatchesRecordedPull(summary);
-            var detail = shouldLoadDetails
+            var detail = summary == importedReviewSummary ? importedReview : shouldLoadDetails
                 ? plugin.GetRecordedPullDetails(summary)
                 : plugin.GetLoadedRecordedPullDetails(summary);
             var deaths = detail?.Deaths ?? [];
             pulls.Add(new ReviewPull(
                 key,
-                $"Pull {summary.PullNumber}",
+                summary == importedReviewSummary ? summary.Reason : $"Pull {summary.PullNumber}",
                 FormatRecordedPullCapturedTime(summary),
                 summary.PullNumber,
                 summary.TerritoryId,
@@ -2447,7 +2468,8 @@ public sealed partial class RecapWindow : Window, IDisposable
 
     private static string BuildRecordedPullKey(RecordedPullSummary summary)
     {
-        return $"Recorded:{summary.PullNumber}:{summary.CapturedAtUtc.Ticks}";
+        return summary.IsFflogsImport
+            ? $"{summary.PullGroupId}:{summary.PullNumber}" : $"Recorded:{summary.PullNumber}:{summary.CapturedAtUtc.Ticks}";
     }
 
     private string FormatRecordedPullCapturedTime(RecordedPullSummary summary)
@@ -4396,7 +4418,10 @@ public sealed partial class RecapWindow : Window, IDisposable
 
         var deathId = $"{idPrefix}{pull.Key}{death.MemberKey}{death.SeenAtUtc.Ticks}";
         DrawSelectedDeathHeader(pull, death);
-        DrawSelectedDeathReplayLink(pull, death, deathId);
+        if (pull.RecordedPull is { IsFflogsImport: true })
+            DrawMutedWrappedText("FFLogs reconstruction. Cooldown readiness and game-only events are unavailable.");
+        else
+            DrawSelectedDeathReplayLink(pull, death, deathId);
         var resolved = ResolveDeathDisplay(death, pull.TerritoryId, pull.ReplayMarkers);
         DrawDeathDetailSwitcher(deathId);
         ImGui.Spacing();
@@ -4404,7 +4429,10 @@ public sealed partial class RecapWindow : Window, IDisposable
         switch (selectedDeathDetailPage)
         {
             case DeathDetailPage.WhatIf:
-                DrawPossibleMitigationContext(resolved, deathId);
+                if (pull.RecordedPull is { } imported && imported == importedReviewSummary)
+                    DrawMutedWrappedText("This report shows applied mitigations. A What-if simulation needs a local recording of cooldown readiness.");
+                else
+                    DrawPossibleMitigationContext(resolved, deathId);
                 break;
             default:
                 DrawCauseSummary(resolved);
@@ -5577,8 +5605,12 @@ public sealed partial class RecapWindow : Window, IDisposable
             pulls = pulls.Where(entry => entry.Summary.TerritoryId == recordedPullDutyFilter);
         }
 
+        if (importedReviewSummary is { } imported && (recordedPullDutyFilter == AllRecordedPullDuties || recordedPullDutyFilter == imported.TerritoryId))
+            pulls = pulls.Prepend((imported, imported.PullNumber));
+
         return pulls
-            .OrderByDescending(entry => entry.PullNumber)
+            .OrderByDescending(entry => entry.Summary == importedReviewSummary)
+            .ThenByDescending(entry => entry.PullNumber)
             .ThenByDescending(entry => entry.Summary.CapturedAtUtc)
             .ThenBy(entry => entry.Summary.TerritoryName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(entry => entry.Summary.TerritoryId);
@@ -8364,8 +8396,7 @@ public sealed partial class RecapWindow : Window, IDisposable
 
     private ReplayStaticDisplayCache GetReplayStaticDisplayCache(
         string idSuffix,
-        long referenceTicks,
-        uint territoryId,
+        PullDeathSnapshot pull,
         DateTime replayStartAtUtc,
         DateTime referenceAtUtc,
         float minimumVisibleOffset,
@@ -8378,7 +8409,8 @@ public sealed partial class RecapWindow : Window, IDisposable
         bool showEarlierMarkers)
     {
         var dataSignature = CreateReplayDisplayDataSignature(positions, markers, rawMechanics, worldMarkers);
-        var key = new ReplayStaticDisplayCacheKey(referenceTicks, territoryId, showEarlierMarkers, dataSignature);
+        var territoryId = pull.TerritoryId;
+        var key = new ReplayStaticDisplayCacheKey(pull.CapturedAtUtc.Ticks, territoryId, showEarlierMarkers, dataSignature);
         if (replayStaticDisplayCacheByDeathId.TryGetValue(idSuffix, out var cached) && cached.Key.Equals(key))
         {
             return cached;
@@ -8388,7 +8420,11 @@ public sealed partial class RecapWindow : Window, IDisposable
         var mechanics = GetReplayMechanicsForDisplay(positions, markers, rawMechanics, replayModule, replayStartAtUtc, showEarlierMarkers);
         GetReplayTimeBounds(referenceAtUtc, minimumVisibleOffset, maximumVisibleOffset, positions, mechanics, worldMarkers, out var minOffset, out var maxOffset);
         var kefka = DmuKefkaReplayTrack.Build(territoryId, positions, rawMechanics);
-        var updated = new ReplayStaticDisplayCache(key, replayStartAtUtc, positionTracks, mechanics, kefka, minOffset, maxOffset);
+        var duty = territoryId == 0 ? 0 : Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>()
+            .GetRowOrDefault(territoryId)?.ContentFinderCondition.RowId ?? 0;
+        var updated = new ReplayStaticDisplayCache(key, replayStartAtUtc, positionTracks,
+            ReplayHitboxes.FromRecordedActions(pull, duty), ReplayHitboxes.HasDancingMadFinalPhase(pull),
+            mechanics, kefka, minOffset, maxOffset);
         replayStaticDisplayCacheByDeathId[idSuffix] = updated;
         replayFrameDisplayCacheByDeathId.Remove(idSuffix);
         return updated;
@@ -8410,7 +8446,7 @@ public sealed partial class RecapWindow : Window, IDisposable
             return cached;
         }
 
-        var actorStates = SelectReplayActorStates(replayDisplay.PositionTracks, selectedAtUtc);
+        var actorStates = SelectReplayActorStates(replayDisplay, selectedAtUtc);
         var markerStates = SelectReplayMarkerStates(markers, positions, replayDisplay.Mechanics, selectedAtUtc, replayDisplay.ReplayStartAtUtc, showEarlierMarkers, replayModule);
         var mechanicStates = SelectReplayMechanicStates(replayDisplay.Mechanics, markers, positions, actorStates, selectedAtUtc, replayModule);
         var worldMarkerStates = SelectReplayWorldMarkerStates(worldMarkers, selectedAtUtc);
@@ -9281,11 +9317,10 @@ public sealed partial class RecapWindow : Window, IDisposable
     }
 
     private static IReadOnlyList<ReplayPositionSnapshot> SelectReplayActorStates(
-        IReadOnlyList<ReplayPositionTrack> positionTracks,
-        DateTime selectedAtUtc)
+        ReplayStaticDisplayCache replay, DateTime selectedAtUtc)
     {
-        var actorStates = new List<ReplayPositionSnapshot>(positionTracks.Count);
-        foreach (var track in positionTracks)
+        var actorStates = new List<ReplayPositionSnapshot>(replay.PositionTracks.Count);
+        foreach (var track in replay.PositionTracks)
         {
             var actorState = CreateReplayActorState(track.Positions, selectedAtUtc);
             if (actorState is null ||
@@ -9294,7 +9329,8 @@ public sealed partial class RecapWindow : Window, IDisposable
                 continue;
             }
 
-            actorStates.Add(actorState);
+            var radius = ReplayHitboxes.ForSample(actorState, replay.CastRadii, replay.FinalPhaseRecorded);
+            actorStates.Add(radius > 0 && actorState.HitboxRadius != radius ? actorState with { HitboxRadius = radius } : actorState);
         }
 
         return actorStates
@@ -10195,12 +10231,21 @@ public sealed partial class RecapWindow : Window, IDisposable
         var cursorStart = ImGui.GetCursorScreenPos();
         var availableWidth = MathF.Max(ReplayCanvasMinSide, ImGui.GetContentRegionAvail().X);
         var canvasSide = GetReplayCanvasSide(availableWidth);
-        var canvasSize = new Vector2(canvasSide, canvasSide);
         var partyHpEntries = BuildReplayPartyHpEntries(actorStates);
         var mitigationOverlayEntries = BuildReplayMitigationOverlayEntries(mitigations, scrubSeconds);
         var debuffOverlayEntries = ReplayDebuffTimeline.GetActiveStates(debuffs, scrubSeconds);
         var showActiveEffectsPanel = mitigationHistoryCaptured || mitigations.Count > 0 || debuffs.Count > 0;
         var hasReplayStatusEntries = partyHpEntries.Count > 0 || showActiveEffectsPanel;
+        if (hasReplayStatusEntries)
+        {
+            var hpWidth = partyHpEntries.Count > 0 ? configuration.ReplayPartyHpPanelWidth : 0;
+            var effectsWidth = showActiveEffectsPanel ? configuration.ReplayMitigationOverlayWidth : 0;
+            var preferred = MathF.Max(hpWidth, effectsWidth);
+            canvasSide = ReplayStatusPanelPolicy.ReserveSidebar(canvasSide, availableWidth, MathF.Min(canvasSide, 320),
+                ReplayMitigationOverlayWidthMin, preferred > 0 ? MathF.Min(preferred, ReplayMitigationOverlayWidthMax)
+                    : ReplayMitigationOverlayDefaultWidthMax, ReplayMitigationExternalPanelGap);
+        }
+        var canvasSize = new Vector2(canvasSide, canvasSide);
         var canUseExternalMitigationPanel = TryGetReplayExternalStatusPanelLayout(
             availableWidth,
             canvasSide,
@@ -10232,8 +10277,14 @@ public sealed partial class RecapWindow : Window, IDisposable
             externalMitigationPanel.Layout.GroupSize.X, ReplayMitigationExternalPanelGap,
             externalMitigationPanel.Layout.BelowCanvas);
         if (useExternalMitigationPanel && !externalMitigationPanel.Layout.BelowCanvas)
+        {
             statusGroupStart.X += MathF.Min(externalMitigationPanel.SlideOffsetX,
                 MathF.Max(0, cursorStart.X + availableWidth - statusGroupStart.X - externalMitigationPanel.Layout.GroupSize.X));
+            var padding = ImGui.GetStyle().WindowPadding.Y;
+            statusGroupStart.Y = ReplayStatusPanelPolicy.GetSidebarTop(cursorStart.Y, canvasSide,
+                externalMitigationPanel.Layout.GroupSize.Y, ImGui.GetWindowPos().Y + padding,
+                ImGui.GetWindowHeight() - 2 * padding);
+        }
         var externalStatusPanelState = useExternalMitigationPanel
             ? SubmitReplayExternalStatusPanelInput(
                 idSuffix,
@@ -10327,6 +10378,7 @@ public sealed partial class RecapWindow : Window, IDisposable
         DrawReplayWorldMarkers(drawList, worldMarkerStates, canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan);
         var markerMechanicSourceKeysWithVisibleBadges = GetReplayMarkerMechanicSourceKeysWithVisibleBadges(markerStates, actorStates);
         DrawReplayMechanics(drawList, mechanicStates, markerMechanicSourceKeysWithVisibleBadges, canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan, replayArena);
+        DrawReplayTargetRings(drawList, actorStates, kefka, canvasStart, canvasSize, minX, maxX, minZ, maxZ, zoom, pan);
         if (showTrails)
         {
             var visibleActorKeys = actorStates
@@ -13407,6 +13459,43 @@ public sealed partial class RecapWindow : Window, IDisposable
         }
 
         return result;
+    }
+
+    private static void DrawReplayTargetRings(ImDrawListPtr drawList, IReadOnlyList<ReplayPositionSnapshot> actorStates,
+        KefkaReplayFrame kefka, Vector2 canvasStart, Vector2 canvasSize, float minX, float maxX, float minZ,
+        float maxZ, float zoom, Vector2 pan)
+    {
+        foreach (var enemy in actorStates)
+        {
+            if (enemy.ActorKind != ReplayActorKind.Enemy || !enemy.IsTargetable || enemy.IsDead ||
+                !float.IsFinite(enemy.HitboxRadius) || enemy.HitboxRadius <= 0)
+                continue;
+
+            var center = new Vector2(enemy.X, enemy.Z);
+            if (kefka.Replaces(enemy))
+            {
+                if (kefka.Body is not { } body || body.EntityId != enemy.EntityId)
+                    continue;
+                center = body.Position;
+            }
+            Vector2 Project(Vector2 p) => ReplayWorldPointToScreen(p.X, p.Y, canvasStart, canvasSize,
+                minX, maxX, minZ, maxZ, zoom, pan);
+            var screen = Project(center);
+            var radii = Project(center + new Vector2(enemy.HitboxRadius)) - screen;
+            for (var i = 0; i < 64; i++)
+            {
+                var (sin, cos) = MathF.SinCos(i * MathF.Tau / 64);
+                drawList.PathLineTo(screen + radii * new Vector2(cos, sin));
+            }
+            var ringColor = ImGui.GetColorU32(DamageColor with { W = 0.80f });
+            drawList.PathStroke(ringColor, ImDrawFlags.Closed, 1.5f);
+            if (MathF.Min(radii.X, radii.Y) >= 12 && float.IsFinite(enemy.Rotation))
+            {
+                var facing = Project(center + new Vector2(MathF.Sin(enemy.Rotation), MathF.Cos(enemy.Rotation)) * enemy.HitboxRadius);
+                var direction = Vector2.Normalize(facing - screen);
+                drawList.AddLine(facing - 4 * direction, facing + 2 * direction, ringColor, 2.5f);
+            }
+        }
     }
 
     private void DrawReplayActor(
@@ -16591,6 +16680,8 @@ public sealed partial class RecapWindow : Window, IDisposable
 
         DrawSettingsGroupHeader("Death Popup", "Quick local access after your own death.");
         DrawDeathPopupSettingsGroup();
+
+        DrawFflogsImportSettings();
 
         DrawSettingsGroupHeader("Privacy & Chat", "Local links, redaction, and shared chat cleanup.");
         DrawPrivacyChatSettingsGroup();

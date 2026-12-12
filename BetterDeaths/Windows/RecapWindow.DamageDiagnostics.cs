@@ -12,7 +12,7 @@ namespace BetterDeaths.Windows;
 
 public sealed partial class RecapWindow
 {
-    private readonly DamageParityController damageParity = new();
+    private readonly DamageParityController damageParity;
     private bool showDamageParityPlayers = true;
     private bool showDamageParityAbilities = true;
 
@@ -95,6 +95,7 @@ public sealed partial class RecapWindow
     {
         ImGui.Separator();
         ImGui.TextColored(LeadUpGoldColor, "Report comparison");
+        if (!fflogsAccount.Connected) { DrawMutedWrappedText("Connect your FFLogs account in Options → Allow FFLogs imports."); return; }
         ImGui.TextDisabled("Local effective damage / report allocated damage. Independent periodic estimates are listed separately.");
 
         var state = damageParity.Snapshot();
@@ -378,10 +379,9 @@ internal sealed record DamageParityViewState(
     DamageParityComparison? Comparison,
     string? Error);
 
-internal sealed class DamageParityController : IDisposable
+internal sealed class DamageParityController(FflogsClient client) : IDisposable
 {
     private readonly object sync = new();
-    private readonly FflogsClient client = new();
     private CancellationTokenSource? cancellation;
     private long generation;
     private DamageParityViewState state = new(string.Empty, false, null, null);
@@ -459,7 +459,7 @@ internal sealed class DamageParityController : IDisposable
             generation++;
         }
 
-        client.Dispose();
+
     }
 
     private async Task CompleteAsync(

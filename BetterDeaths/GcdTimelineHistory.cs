@@ -8,7 +8,7 @@ namespace BetterDeaths;
 internal enum GcdOutcome { Casting, Confirmed, Interrupted, Unconfirmed }
 internal readonly record struct GcdEvent(uint Id, bool Item, double Start, double End, GcdOutcome Outcome,
     ushort Sequence = 0, uint Packet = 0, bool InRaidBuffs = false, bool InPersonalBuffs = false, bool InHealingBuffs = false,
-    bool SplitCasterBoost = false, GcdPetAction? Pet = null)
+    bool SplitCasterBoost = false, GcdPetAction? Pet = null, bool InTincture = false)
 {
     internal (string Name, uint Icon, bool Weave, bool Auto) Metadata(
         Func<uint, bool, (string Name, uint Icon, bool Weave, bool Auto)> lookup)
@@ -27,6 +27,7 @@ internal readonly record struct GcdEvent(uint Id, bool Item, double Start, doubl
 
 internal sealed class GcdTimelineHistory
 {
+    internal GcdTinctureHistory Tinctures { get; } = new();
     internal const int Capacity = 64;
     private readonly List<GcdEvent> events = new(Capacity);
     private uint actor, zone, job, observedCast;
@@ -48,6 +49,7 @@ internal sealed class GcdTimelineHistory
         {
             if (actor == id && zone == territory && job == classJob) return;
             events.Clear();
+            Tinctures.SetActor(id);
             Volatile.Write(ref lastPetAction, double.NegativeInfinity);
             Interlocked.Increment(ref revision);
             pending = -1;
@@ -87,7 +89,7 @@ internal sealed class GcdTimelineHistory
         }
     }
 
-    internal void Finish(uint id, uint action, bool item, double now, ushort sequence, uint packet, bool interrupted = false, bool inRaidBuffs = false, bool inPersonalBuffs = false, bool inHealingBuffs = false, bool splitHeal = false)
+    internal void Finish(uint id, uint action, bool item, double now, ushort sequence, uint packet, bool interrupted = false, bool inRaidBuffs = false, bool inPersonalBuffs = false, bool inHealingBuffs = false, bool splitHeal = false, bool inTincture = false)
     {
         if (!Tracks(id) || action == 0) return;
         lock (events)
@@ -122,13 +124,13 @@ internal sealed class GcdTimelineHistory
                 var old = events[i];
                 if (old.Id != action || old.Item || !(old.Outcome == GcdOutcome.Casting ||
                     old.Outcome == GcdOutcome.Unconfirmed && now - old.End <= 1)) continue;
-                events[i] = old with { End = now, Outcome = outcome, Sequence = sequence, Packet = packet, InRaidBuffs = !interrupted && inRaidBuffs, InPersonalBuffs = !interrupted && inPersonalBuffs, InHealingBuffs = !interrupted && inHealingBuffs, SplitCasterBoost = action == GcdHealingRules.Pneuma && !interrupted && splitHeal };
+                events[i] = old with { End = now, Outcome = outcome, InTincture = !interrupted && inTincture, Sequence = sequence, Packet = packet, InRaidBuffs = !interrupted && inRaidBuffs, InPersonalBuffs = !interrupted && inPersonalBuffs, InHealingBuffs = !interrupted && inHealingBuffs, SplitCasterBoost = action == GcdHealingRules.Pneuma && !interrupted && splitHeal };
                 if (pending == i) pending = -1;
                 Interlocked.Increment(ref revision);
                 return;
             }
             if (!interrupted || observedCast == 0)
-                Add(new(action, item, now, now, outcome, sequence, packet, !interrupted && inRaidBuffs, !interrupted && inPersonalBuffs, !interrupted && inHealingBuffs, action == GcdHealingRules.Pneuma && !interrupted && splitHeal));
+                Add(new(action, item, now, now, outcome, sequence, packet, !interrupted && inRaidBuffs, !interrupted && inPersonalBuffs, !interrupted && inHealingBuffs, action == GcdHealingRules.Pneuma && !interrupted && splitHeal, InTincture: !item && !interrupted && inTincture));
         }
     }
 
@@ -150,14 +152,14 @@ internal sealed class GcdTimelineHistory
                 var merged = previous.Pet.MergeTargets(pet);
                 if (!ReferenceEquals(merged, previous.Pet))
                 {
-                    events[i] = previous with { Pet = merged, InRaidBuffs = merged.InRaidBuffs, InHealingBuffs = merged.BoostedHealing };
+                    events[i] = previous with { Pet = merged, InTincture = merged.InTincture, InRaidBuffs = merged.InRaidBuffs, InHealingBuffs = merged.BoostedHealing };
                     Interlocked.Increment(ref revision);
                 }
                 return;
             }
             // Pet actions have their own clock. They never resolve a player cast or acknowledge a weave.
             Add(new(action, false, now, now, GcdOutcome.Confirmed, sequence, packet,
-                InRaidBuffs: pet.InRaidBuffs, InHealingBuffs: pet.BoostedHealing, Pet: pet));
+                InRaidBuffs: pet.InRaidBuffs, InHealingBuffs: pet.BoostedHealing, Pet: pet, InTincture: pet.InTincture));
         }
     }
 

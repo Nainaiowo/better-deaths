@@ -869,6 +869,7 @@ public sealed partial class Plugin : IDalamudPlugin
         windowSystem.Draw();
         gcdTimelineWindow.Draw();
         recapWindow.DrawPartyCooldownOverlay();
+        recapWindow.DrawStatusInfoOverlay();
     }
 
     public bool IsDeathRecapPopupTestActive => deathRecapPopupWindow.IsTestPopupActive;

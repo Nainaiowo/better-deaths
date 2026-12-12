@@ -72,7 +72,7 @@ public sealed class WtfDigFflogsTests
     }
 
     [Fact]
-    public async Task ReportSummary_UsesProxyContractAndParsesResponse()
+    public async Task ReportSummary_UsesThePersonalTokenAndDirectGraphQl()
     {
         var handler = new RecordingHandler(
             """
@@ -92,17 +92,18 @@ public sealed class WtfDigFflogsTests
             }
             """);
         using var httpClient = new HttpClient(handler);
-        using var client = new FflogsClient(httpClient, new Uri("https://example.test/api/fflogs"));
+        using var client = new FflogsClient(httpClient, FflogsClient.UserEndpoint, _ => Task.FromResult("test-user-token"));
 
         var report = await client.FetchReportSummaryAsync("aBcDeFgHiJkLmNoP", CancellationToken.None);
 
         Assert.Equal("Dancing Mad test", report.Title);
         Assert.Single(report.Fights);
         Assert.Contains("BetterDeaths/FFLogsAnalyzer", handler.UserAgent);
-        Assert.Equal("native-analyzer", handler.ClientHeader);
-        Assert.Contains("\"operation\":\"reportSummary\"", handler.Body);
+        Assert.Equal("Bearer test-user-token", handler.Authorization);
+        Assert.Equal(FflogsClient.UserEndpoint, handler.Endpoint);
+        Assert.Contains("query ReportSummary", handler.Body);
         Assert.Contains("\"code\":\"aBcDeFgHiJkLmNoP\"", handler.Body);
-        Assert.Contains("\"cacheTtl\":30", handler.Body);
+        Assert.DoesNotContain("test-user-token", handler.Body);
     }
 
     [Fact]
@@ -136,7 +137,7 @@ public sealed class WtfDigFflogsTests
             }
             """);
         using var httpClient = new HttpClient(handler);
-        using var client = new FflogsClient(httpClient, new Uri("https://example.test/api/fflogs"));
+        using var client = new FflogsClient(httpClient, FflogsClient.UserEndpoint, _ => Task.FromResult("test-user-token"));
 
         var events = await client.FetchAllEventsAsync(
             new FflogsEventQuery(
@@ -165,7 +166,7 @@ public sealed class WtfDigFflogsTests
         using var http = new HttpClient(new RecordingHandler("""
             {"data":{"reportData":{"report":{}}}}
             """));
-        using var client = new FflogsClient(http, new Uri("https://example.test/api/fflogs"));
+        using var client = new FflogsClient(http, FflogsClient.UserEndpoint, _ => Task.FromResult("test-user-token"));
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.FetchAllEventsAsync(
             new FflogsEventQuery("aBcDeFgHiJkLmNoP", 7, 1000, 2000,
                 FflogsEventDataType.DamageTaken, FflogsHostilityType.Enemies), CancellationToken.None));
@@ -179,7 +180,7 @@ public sealed class WtfDigFflogsTests
     {
         using var http = new HttpClient(new RecordingHandler(
             "{\"data\":{\"reportData\":{\"report\":{\"events\":" + eventPage + "}}}}"));
-        using var client = new FflogsClient(http, new Uri("https://example.test/api/fflogs"));
+        using var client = new FflogsClient(http, FflogsClient.UserEndpoint, _ => Task.FromResult("test-user-token"));
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.FetchAllEventsAsync(
             new FflogsEventQuery("aBcDeFgHiJkLmNoP", 7, 1000, 2000,
                 FflogsEventDataType.DamageTaken, FflogsHostilityType.Enemies), CancellationToken.None));
@@ -191,7 +192,7 @@ public sealed class WtfDigFflogsTests
         using var http = new HttpClient(new RecordingHandler("""
             {"data":{"reportData":{"report":{"events":{"data":[]}}}}}
             """));
-        using var client = new FflogsClient(http, new Uri("https://example.test/api/fflogs"));
+        using var client = new FflogsClient(http, FflogsClient.UserEndpoint, _ => Task.FromResult("test-user-token"));
         Assert.Empty(await client.FetchAllEventsAsync(
             new FflogsEventQuery("aBcDeFgHiJkLmNoP", 7, 1000, 2000,
                 FflogsEventDataType.DamageTaken, FflogsHostilityType.Enemies), CancellationToken.None));
@@ -1046,7 +1047,8 @@ public sealed class WtfDigFflogsTests
     {
         internal string Body { get; private set; } = string.Empty;
         internal string UserAgent { get; private set; } = string.Empty;
-        internal string ClientHeader { get; private set; } = string.Empty;
+        internal Uri? Endpoint { get; private set; }
+        internal string Authorization { get; private set; } = string.Empty;
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -1054,7 +1056,8 @@ public sealed class WtfDigFflogsTests
         {
             Body = await request.Content!.ReadAsStringAsync(cancellationToken);
             UserAgent = request.Headers.UserAgent.ToString();
-            ClientHeader = request.Headers.GetValues("X-Better-Deaths-Client").Single();
+            Authorization = request.Headers.Authorization?.ToString() ?? "";
+            Endpoint = request.RequestUri;
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(responseBody, Encoding.UTF8, "application/json"),

@@ -8,7 +8,7 @@ namespace BetterDeaths.Windows;
 
 public sealed partial class RecapWindow
 {
-    private enum HudSettingsView { DamageMeter, DeathWidget, PartyCooldowns, FoodCheck, GcdTimeline }
+    private enum HudSettingsView { DamageMeter, DeathWidget, PartyCooldowns, FoodCheck, GcdTimeline, StatusInfo }
     private HudSettingsView hudSettingsView;
     private GuideTarget? hudGuideTarget;
 
@@ -57,6 +57,7 @@ public sealed partial class RecapWindow
                 HudSettingsView.DeathWidget => "Deaths",
                 HudSettingsView.PartyCooldowns => "Cooldowns",
                 HudSettingsView.GcdTimeline => "Timeline",
+                HudSettingsView.StatusInfo => "Status",
                 _ => "Food",
             };
             bool clicked;
@@ -69,6 +70,7 @@ public sealed partial class RecapWindow
                     HudSettingsView.DeathWidget => FontAwesomeIcon.Skull,
                     HudSettingsView.PartyCooldowns => FontAwesomeIcon.Clock,
                     HudSettingsView.GcdTimeline => FontAwesomeIcon.Stream,
+                    HudSettingsView.StatusInfo => FontAwesomeIcon.LayerGroup,
                     _ => FontAwesomeIcon.Utensils,
                 };
                 clicked = DrawSegmentedButton(icon.ToIconString(), $"HudSettings{views[index]}", selected, width, height);
@@ -100,6 +102,9 @@ public sealed partial class RecapWindow
             case HudSettingsView.GcdTimeline:
                 DrawReviewPanel("##HudGcdTimeline", Vector2.Zero, DrawGcdTimelineSettings);
                 break;
+            case HudSettingsView.StatusInfo:
+                DrawReviewPanel("##HudStatusInfo", Vector2.Zero, DrawStatusInfoSettings);
+                break;
         }
     }
 
@@ -109,6 +114,7 @@ public sealed partial class RecapWindow
         HudSettingsView.DeathWidget => "Death Window",
         HudSettingsView.PartyCooldowns => "Party Cooldowns",
         HudSettingsView.GcdTimeline => "GCD Timeline",
+        HudSettingsView.StatusInfo => "Status Info",
         _ => "Food Check",
     };
 

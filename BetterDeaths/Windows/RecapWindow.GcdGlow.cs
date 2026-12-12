@@ -28,6 +28,18 @@ public sealed partial class RecapWindow
             3 + 3 * pulse, 2);
     }
 
+    private const uint TinctureViolet = 0xffff9bd9u;
+    private const uint TinctureBody = 0xffb04e8eu;
+
+    private static void DrawGcdTinctureEdge(ImDrawListPtr draw, Vector2 pos, float size)
+    {
+        var right = pos + new Vector2(size, 0);
+        var core = size < 20 ? 1f : 2f;
+        draw.AddRectFilledMultiColor(right - new Vector2(core + 3, 0), right + new Vector2(-core, size),
+            TinctureBody & 0x00ffffffu, TinctureBody, TinctureBody, TinctureBody & 0x00ffffffu);
+        draw.AddRectFilled(right - new Vector2(core, 0), right + new Vector2(0, size), TinctureViolet);
+    }
+
     private static void DrawGcdHealingEdge(ImDrawListPtr draw, Vector2 pos, float size, double now)
     {
         var pulse = (float)(.5 + .5 * Math.Cos(now * Math.Tau / 1.7));

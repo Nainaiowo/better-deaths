@@ -56,7 +56,7 @@ internal sealed class LocalPullEventSource : IWtfDigEventSource
             [50070] = "Edge of Death",
         };
 
-    private static readonly IReadOnlyDictionary<uint, string> JobNames = new Dictionary<uint, string>
+    internal static readonly IReadOnlyDictionary<uint, string> JobNames = new Dictionary<uint, string>
     {
         [19] = "Paladin",
         [20] = "Monk",

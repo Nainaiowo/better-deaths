@@ -95,10 +95,13 @@ public sealed partial class Plugin
         try
         {
             var targetId = manager->Owner->EntityId;
+            var before = manager->Status[index];
+            if ((statusId == GcdBuff.Medicated || before.StatusId == GcdBuff.Medicated) && GcdHistory.Tracks(targetId))
+                GcdHistory.Tinctures.Observe(targetId, GcdTimelineHistory.Now, timing.SeenAtUtc,
+                    duration, gain: statusId == GcdBuff.Medicated);
             lock (rawCombatQueueLock)
             {
                 var key = (targetId, index);
-                var before = manager->Status[index];
                 var relevant = DamageStatusCapturePolicy.IsRelevant(statusId);
                 var damageRelevant = relevant || DamageStatusCapturePolicy.IsRelevant(before.StatusId) || capturedTimingSlots.Contains(key);
                 var reviewRelevant = IsDefensiveStatusId(statusId) ||

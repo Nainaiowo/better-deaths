@@ -19,6 +19,10 @@ public sealed class DamageMeterWidgetWindow : ThemedWidgetWindow
     protected override float BackgroundOpacity => DamageMeterDisplayPolicy.GetWidgetBackgroundOpacity(
         Plugin.Configuration.DamageMeterWidgetBackgroundOpacity, Plugin.Configuration.CurrentPullWidgetBackgroundOpacity);
 
+    public override bool DrawConditions() =>
+        base.DrawConditions() && (!Plugin.Configuration.HideDamageMeterOutsideCombat ||
+            BetterDeaths.Plugin.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.InCombat]);
+
     public override void Draw()
     {
         recapWindow.DrawDamageMeterWidgetContent();

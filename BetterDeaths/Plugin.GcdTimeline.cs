@@ -283,7 +283,13 @@ public sealed partial class Plugin
         {
             var character = (BattleChara*)actor.Address;
             if (character == null || character->EntityId != actor.EntityId) return;
-            GcdStatusReader.Observe(GcdBuffs, character->GetStatusManager(), (Character*)character,
+            var manager = character->GetStatusManager();
+            if (!enemy && actor.EntityId == player.EntityId && manager != null && manager->Owner == (Character*)character)
+            {
+                var remaining = GcdStatusReader.TinctureSeconds(manager, (Character*)character);
+                GcdHistory.Tinctures.Observe(player.EntityId, now, null, remaining, gain: remaining > 0);
+            }
+            GcdStatusReader.Observe(GcdBuffs, manager, (Character*)character,
                 gcdBuffContext.Job, player.EntityId, enemy, now);
         }
     }

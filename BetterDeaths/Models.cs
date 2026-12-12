@@ -117,6 +117,12 @@ public sealed record ReplayPositionSnapshot(
     bool IsDead,
     bool IsTargetable)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public float HitboxRadius { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public uint BattleNpcBaseId { get; init; }
+
     public ReplayPositionSampleSource SampleSource { get; init; } = ReplayPositionSampleSource.Unknown;
 }
 
@@ -541,6 +547,8 @@ public sealed record RecordedPullSummary(
     public string CapturedPluginVersion { get; init; } = string.Empty;
 
     public string PullGroupId { get; init; } = string.Empty;
+
+    internal bool IsFflogsImport => PullGroupId?.StartsWith("fflogs:", StringComparison.Ordinal) == true;
 
     public int PullGroupColorIndex { get; init; } = -1;
 

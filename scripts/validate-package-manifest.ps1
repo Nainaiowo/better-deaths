@@ -204,6 +204,7 @@ function Assert-ExactPackageFiles {
         [System.IO.Path]::AltDirectorySeparatorChar)
     $expectedFiles = @(
         "BetterDeaths.Calculations.dll",
+        "System.Security.Cryptography.ProtectedData.dll",
         "$ExpectedAssemblyName.deps.json",
         "$ExpectedAssemblyName.dll",
         "$ExpectedAssemblyName.json",

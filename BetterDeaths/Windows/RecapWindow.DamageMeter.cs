@@ -83,6 +83,13 @@ public sealed partial class RecapWindow
             plugin.SetShowDamageMeterWidget(showWidget);
         }
 
+        var combatOnly = configuration.HideDamageMeterOutsideCombat;
+        if (DrawThemedCheckbox("Hide widget outside combat##MeterCombatOnly", ref combatOnly))
+        {
+            configuration.HideDamageMeterOutsideCombat = combatOnly;
+            plugin.SaveConfiguration();
+        }
+
         ImGui.Dummy(new Vector2(1.0f, 3.0f));
         ImGui.TextUnformatted("Display");
         DrawDamageMeterDisplayModeSegment(WidgetDisplayMode.Normal);

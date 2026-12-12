@@ -99,6 +99,8 @@ public enum DamageMeterDebugTraceCategory
 public sealed partial class Configuration : IPluginConfiguration
 {
     public int Version { get; set; } = 4;
+    public bool AllowFflogsImports { get; set; }
+    public string FflogsPublicClientId { get; set; } = string.Empty;
 
     public bool ApplyWideDefaultWindowSizeOnNextOpen { get; set; }
 
@@ -204,6 +206,8 @@ public sealed partial class Configuration : IPluginConfiguration
     public float WtfDigAnalyzerMapSide { get; set; }
 
     public bool ShowDamageMeterWidget { get; set; }
+    public bool HideDamageMeterOutsideCombat { get; set; }
+    public StatusInfoSettings StatusInfo { get; set; } = new();
     public bool ShowGcdTimeline { get; set; }
     public bool ShowGcdHistoryStrip { get; set; }
     public bool GcdHistoryLocked { get; set; }

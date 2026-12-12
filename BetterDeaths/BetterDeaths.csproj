@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>1.0.0.85</Version>
+    <Version>1.0.0.86</Version>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Platforms>x64</Platforms>
     <Nullable>enable</Nullable>
@@ -12,9 +12,11 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.2" />
     <Reference Include="BetterDeaths.Calculations" HintPath="lib/BetterDeaths.Calculations.dll" Private="true" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="ReplayHitboxes.json" LogicalName="BetterDeaths.ReplayHitboxes.json" />
     <EmbeddedResource Include="StableReleaseNotes.json" LogicalName="BetterDeaths.StableReleaseNotes.json" />
     <EmbeddedResource Include="Assets/Changelog/Sideeye.png" LogicalName="BetterDeaths.Changelog.Sideeye.png" />
     <EmbeddedResource Include="DamageParsing/PeriodicCalibrationCatalog.json" LogicalName="BetterDeaths.DamageParsing.PeriodicCalibrationCatalog.json" />

@@ -79,7 +79,9 @@ internal sealed record GcdPetAction(uint Source, uint[]? Buffs, GcdPetTarget[] T
     // Gold uses the same raid-window definition as player actions in both HUDs.
     internal static bool TracksBuff(uint id, bool enemy, float seconds) =>
         float.IsFinite(seconds) && seconds > 0 && (new GcdBuff(id, enemy).Burst ||
-            !enemy && id is (0x31 or 0x8A8 or 0x8A9 or 0x8AA or 0x71D or 0x839 or 0x721 or 0xF2F or 0xF31));
+            !enemy && id is (GcdBuff.Medicated or 0x8A8 or 0x8A9 or 0x8AA or 0x71D or 0x839 or 0x721 or 0xF2F or 0xF31));
+
+    internal bool InTincture => Buffs != null && Array.IndexOf(Buffs, (uint)GcdBuff.Medicated) >= 0;
 
     internal bool InRaidBuffs => Targets.Length > 0 &&
         (Buffs?.Any(id => new GcdBuff(id, false).Burst) == true ||

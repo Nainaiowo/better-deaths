@@ -11,6 +11,9 @@ namespace BetterDeaths.Windows;
 public sealed partial class RecapWindow
 {
     private readonly record struct DemoAction(uint Id, string Name, float Start, float Cast = 0, bool Weave = false, bool Interrupted = false, bool Healing = false);
+    private static readonly GcdTinctureWindow DemoTincture = new(1, 9, 49234, true);
+    private readonly List<GcdTinctureWindow> gcdTinctures = [];
+    private const float TinctureLaneHeight = 15;
     private const float GcdDemoPeriod = 15;
     private static readonly DemoAction[] GcdDemo =
     [
@@ -117,7 +120,7 @@ public sealed partial class RecapWindow
         var size = Math.Clamp(plugin.Configuration.GcdIconSize, 20, 56);
         var small = MathF.Round(size * .7f);
         return size + small + 4 + (live && HasPetLane ? small + 5 : 0)
-            + ImGui.GetTextLineHeight() + 43 + GcdBuffIcon + 5;
+            + ImGui.GetTextLineHeight() + 43 + TinctureLaneHeight + GcdBuffIcon + 5;
     }
 
     internal void DrawGcdLane(bool live, GcdHudNode? hud = null)
@@ -147,12 +150,18 @@ public sealed partial class RecapWindow
         if (hud == null) draw.PushClipRect(start, end, true);
         var now = live ? GcdTimelineHistory.Now : gcdDemoTime;
         var gold = GcdBarGlow(now);
-        if (live) plugin.GcdBuffs.CopyTo(gcdBuffSpans);
+        if (live)
+        {
+            plugin.GcdBuffs.CopyTo(gcdBuffSpans);
+            plugin.GcdHistory.Tinctures.CopyVisible(gcdTinctures, now, gcdDemoSeconds);
+        }
         else
         {
             gcdBuffSpans.Clear();
+            gcdTinctures.Clear();
             for (var offset = -GcdDemoPeriod; offset <= 0; offset += GcdDemoPeriod)
             {
+                gcdTinctures.Add(DemoTincture with { Start = offset + DemoTincture.Start, End = offset + DemoTincture.End });
                 gcdBuffSpans.Add(new(new(0x756, false), offset + 2, offset + 8));
                 gcdBuffSpans.Add(new(new(0xF09, true), offset + 5, offset + 11));
                 gcdBuffSpans.Add(new(new(76, false, true), offset + 3.15, offset + 10));
@@ -192,6 +201,26 @@ public sealed partial class RecapWindow
             if (DrawIcon(meta.Icon, pos, 10) && HoverIcon(pos, 10))
                 ShowGcdTooltip(hud, meta.Name + BuffLabel(span.Buff));
         }
+        foreach (var span in gcdTinctures)
+        {
+            if (span.Start > now || span.End <= now - gcdDemoSeconds) continue;
+            hud?.Animate();
+            var x = nowX - (float)(now - span.Start) * scale;
+            var left = Math.Max(start.X, x);
+            var right = nowX - (float)(now - Math.Min(now, span.End)) * scale;
+            var y = bandY + 25;
+            if (right > left)
+            {
+                Rect(new(left, y - 2), new(right, y + 2), TinctureBody);
+                Rect(new(left, y - 1), new(right, y + 1), TinctureViolet);
+            }
+            var potion = span.Item == 0 ? default : GcdMetadata(span.Item, true);
+            var icon = potion.Icon != 0 ? potion.Icon : plugin.GcdStatusMetadata(GcdBuff.Medicated).Icon;
+            var pos = new Vector2(x - 6, y - 6);
+            var hasIcon = span.ObservedStart && span.Start >= now - gcdDemoSeconds && DrawIcon(icon, pos, 12);
+            if (hasIcon && HoverIcon(pos, 12) || hovered && mouse.X >= left && mouse.X <= right && Math.Abs(mouse.Y - y) <= 5)
+                ShowGcdTooltip(hud, string.IsNullOrEmpty(potion.Name) ? "Tincture window" : potion.Name + " (tincture window)");
+        }
         foreach (var span in gcdBuffSpans)
             if (span.Contains(at)) gcdVisibleBuffs.Add(span.Buff);
         gcdVisibleBuffs.Sort(static (a, b) => a.Enemy != b.Enemy ? b.Enemy.CompareTo(a.Enemy) : a.Id.CompareTo(b.Id));
@@ -201,13 +230,13 @@ public sealed partial class RecapWindow
         {
             var buff = gcdVisibleBuffs[i];
             var meta = plugin.GcdStatusMetadata(buff.Id);
-            var pos = new Vector2(start.X + 3 + i * (GcdBuffIcon + 2), bandY + 19);
+            var pos = new Vector2(start.X + 3 + i * (GcdBuffIcon + 2), bandY + 19 + TinctureLaneHeight);
             if (DrawIcon(meta.Icon, pos, GcdBuffIcon) && HoverIcon(pos, GcdBuffIcon))
                 ShowGcdTooltip(hud, meta.Name + BuffLabel(buff));
         }
         if (icons < gcdVisibleBuffs.Count)
         {
-            var pos = new Vector2(start.X + 3 + icons * (GcdBuffIcon + 2), bandY + 19);
+            var pos = new Vector2(start.X + 3 + icons * (GcdBuffIcon + 2), bandY + 19 + TinctureLaneHeight);
             Text(pos, ImGui.GetColorU32(ImGuiCol.Text), $"+{gcdVisibleBuffs.Count - icons}");
             if (hovered && mouse.X >= pos.X && mouse.Y >= pos.Y) ShowBuffList();
         }
@@ -237,7 +266,7 @@ public sealed partial class RecapWindow
                 if (meta.Auto || meta.Icon == 0) continue;
                 var age = (float)Math.Max(0, now - e.Start);
                 DrawEntry(meta.Name, meta.Icon, meta.Weave, age,
-                    e.Outcome == GcdOutcome.Casting ? age : (float)(e.End - e.Start), e.Outcome, e.InRaidBuffs, e.InHealingBuffs, e);
+                    e.Outcome == GcdOutcome.Casting ? age : (float)(e.End - e.Start), e.Outcome, e.InRaidBuffs, e.InHealingBuffs, e.InTincture, e);
             }
         }
         else
@@ -250,7 +279,7 @@ public sealed partial class RecapWindow
                 if (age <= gcdDemoSeconds + a.Cast + 1)
                     DrawEntry(a.Name, GcdMetadata(a.Id, false).Icon, a.Weave, age, Math.Min(a.Cast, age),
                         age < a.Cast ? GcdOutcome.Casting : a.Interrupted ? GcdOutcome.Interrupted : GcdOutcome.Confirmed,
-                        !a.Healing && a.Id != 20 && a.Start + a.Cast is >= 2 and < 11, a.Healing);
+                        !a.Healing && a.Id != 20 && a.Start + a.Cast is >= 2 and < 11, a.Healing, DemoTincture.Contains(a.Start + a.Cast));
             }
         }
         if (hud == null) draw.PopClipRect();
@@ -292,7 +321,7 @@ public sealed partial class RecapWindow
         bool DrawIcon(uint icon, Vector2 pos, float size, bool pet = false) =>
             GcdIconLayout.Fits(pos, size, start, end) && DrawGcdIcon(draw, icon, pos, size, hud, pet, gold);
 
-        void DrawEntry(string name, uint icon, bool weave, float age, float cast, GcdOutcome outcome, bool inBuffs, bool healing = false, GcdEvent action = default)
+        void DrawEntry(string name, uint icon, bool weave, float age, float cast, GcdOutcome outcome, bool inBuffs, bool healing, bool tincture, GcdEvent action = default)
         {
             var pet = action.Pet != null;
             if (pet && !petLane) return;
@@ -300,6 +329,8 @@ public sealed partial class RecapWindow
             var x = nowX - age * scale;
             var pos = new Vector2(x - size * .5f, pet ? start.Y + 4 : weave ? weaveY : gcdY);
             var drewIcon = DrawIcon(icon, pos, size, pet: pet);
+            if (drewIcon && tincture && outcome == GcdOutcome.Confirmed)
+                DrawGcdTinctureEdge(draw, pos, size);
             if (drewIcon && healing && outcome == GcdOutcome.Confirmed)
                 DrawGcdHealingEdge(draw, pos, size, now);
             if (x + size * .5f >= start.X || cast > 0 && x + cast * scale >= start.X)
@@ -322,7 +353,8 @@ public sealed partial class RecapWindow
                     GcdOutcome.Unconfirmed => " (unconfirmed)",
                     _ => weave ? " (weave)" : " (GCD)"
                 }) +
-                    (healing && outcome == GcdOutcome.Confirmed ? "\nIncreased healing or shielding" : ""));
+                    (healing && outcome == GcdOutcome.Confirmed ? "\nIncreased healing or shielding" : "") +
+                    (tincture && outcome == GcdOutcome.Confirmed ? "\nDuring tincture" : ""));
         }
     }
 

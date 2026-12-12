@@ -14,6 +14,27 @@ public sealed class ReplayStatusPanelPolicyTests
         Assert.Equal(expected, ReplayStatusPanelPolicy.IsLocalPartyIndex(partyIndex));
     }
 
+    [Theory]
+    [InlineData(1200, 1000, 850, false)]
+    [InlineData(750, 710, 440, false)]
+    [InlineData(548, 520, 320, false)]
+    [InlineData(530, 500, 500, true)]
+    [InlineData(1100, 470, 470, false)]
+    public void ResizingKeepsTheSidebarReadable(float available, float requested, float expected, bool stacked)
+    {
+        var side = ReplayStatusPanelPolicy.ReserveSidebar(requested, available, MathF.Min(requested, 320), 218, 340, 10);
+        Assert.Equal(expected, side);
+        Assert.Equal(stacked, ReplayStatusPanelPolicy.PlaceBelowCanvas(available, side, 218, 10));
+    }
+
+    [Theory]
+    [InlineData(40, 900, 300, 10, 400, 40)]
+    [InlineData(-200, 900, 300, 10, 400, 10)]
+    [InlineData(-700, 900, 300, 10, 400, -100)]
+    [InlineData(-200, 900, 500, 10, 400, -90)]
+    public void SidebarStaysInViewAndCanScrollToItsLastRow(float top, float arena, float panel, float viewport, float height, float expected)
+        => Assert.Equal(expected, ReplayStatusPanelPolicy.GetSidebarTop(top, arena, panel, viewport, height));
+
     [Fact]
     public void StackedHeightReservesMitigationSpace()
     {

@@ -55,6 +55,32 @@ public sealed unsafe class ReaderComparison
     }
 
     [Fact]
+    public void TinctureFallbackReadsOnlyPositiveTimeOnTheActualCasterAndFindsTheApplyingItem()
+    {
+        Character actor = default, other = default;
+        StatusManager m = default;
+        m.Owner = &actor;
+        m.NumValidStatuses = 1;
+        Put(&m, 0, GcdBuff.Medicated, 0.001f, Player);
+        Assert.Equal(.001f, GcdStatusReader.TinctureSeconds(&m, &actor));
+        Assert.Equal(0f, GcdStatusReader.TinctureSeconds(&m, &other));
+        Put(&m, 1, GcdBuff.Medicated, 10, Player); // outside the valid slots
+        foreach (var left in new[] { 0f, -1f, float.NaN, float.PositiveInfinity })
+        {
+            Put(&m, 0, GcdBuff.Medicated, left, Player);
+            Assert.Equal(0f, GcdStatusReader.TinctureSeconds(&m, &actor));
+        }
+        ActionEffectHandler.Effect e = default;
+        e.Value = GcdBuff.Medicated;
+        e.Type = (byte)ActionEffectKind.StatusNoEffect;
+        Assert.False(GcdStatusReader.AppliesTincture([e]));
+        e.Type = (byte)ActionEffectKind.ApplyStatusEffectTarget;
+        Assert.True(GcdStatusReader.AppliesTincture([e]));
+        e.Value = 0x30; // food
+        Assert.False(GcdStatusReader.AppliesTincture([e]));
+    }
+
+    [Fact]
     public void LivingShadowReadsOnlyActiveBuffsOnTheCorrectActorAndTargetSide()
     {
         Character shadow = default, other = default;

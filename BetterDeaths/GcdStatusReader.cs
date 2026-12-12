@@ -27,6 +27,24 @@ internal static unsafe class GcdStatusReader
         return buffs?.ToArray() ?? [];
     }
 
+    internal static float TinctureSeconds(StatusManager* manager, Character* actor)
+    {
+        if (actor == null || manager == null || manager->Owner != actor) return 0;
+        var slots = manager->Status;
+        foreach (ref readonly var s in slots[..Math.Min((int)manager->NumValidStatuses, slots.Length)])
+            if (s.StatusId == GcdBuff.Medicated && float.IsFinite(s.RemainingTime) && s.RemainingTime > 0)
+                return s.RemainingTime;
+        return 0;
+    }
+
+    internal static bool AppliesTincture(ReadOnlySpan<ActionEffectHandler.Effect> effects)
+    {
+        foreach (ref readonly var e in effects)
+            if (e.Value == GcdBuff.Medicated && (ActionEffectKind)e.Type is
+                ActionEffectKind.ApplyStatusEffectTarget or ActionEffectKind.ApplyStatusEffectSource) return true;
+        return false;
+    }
+
     internal static void Observe(GcdBuffHistory history, StatusManager* manager, Character* actor,
         uint job, uint playerId, bool enemy, double now)
     {
