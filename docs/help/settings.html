@@ -117,6 +117,21 @@
         </figure>
       </section>
 
+      <section id="status-info" class="guide-section searchable" data-search-title="Status Info" data-search-keywords="hud buffs debuffs timer icon size enhancements">
+        <h2>Size your status icons and timers</h2>
+        <p>Open <strong>HUD &gt; Status Info</strong> and enable <strong>Show Status Info</strong>. This adds a separate display for your character. Your original game HUD stays unchanged.</p>
+        <p>Set the icon height from 16 to 128 px. Enable <strong>Show timers</strong> to set the text size from 8 to 48 px. Use the preview to adjust spacing and icons per row. A white line marks a dispellable debuff.</p>
+        <p>Want larger debuffs? Enable <strong>Separate status groups</strong>, select <strong>Enfeeblements</strong>, and increase the icon height. Each group keeps its own settings. <strong>Other</strong> includes food and free company actions.</p>
+        <p>Uncheck <strong>Lock and click through</strong> to drag a bar or hover over an effect for details. Empty bars show their names while unlocked. Lock the bars again to let clicks pass through to the game.</p>
+      </section>
+
+      <section id="fflogs-imports" class="guide-section searchable" data-search-title="Allow FFLogs imports" data-search-keywords="fflogs account report public client id review analyzer">
+        <h2>Connect your FFLogs account</h2>
+        <p>Open <strong>Options &gt; Allow FFLogs imports</strong> and enable imports. Expand <strong>Setup instructions</strong> and copy the redirect URL shown there.</p>
+        <p>Open the FFLogs API clients page from the plugin. Choose <strong>Create Client</strong>, name it Better Deaths, paste the redirect URL into <strong>Redirect URLs</strong>, check <strong>Public Client</strong>, and create it.</p>
+        <p>Paste the Client ID into <strong>Public Client ID</strong> in Better Deaths. Keep any Client Secret private. Select <strong>Sign in to FFLogs</strong> and approve access in your browser. Once connected, you can <a href="review.html#import-report">import a report into Review</a>.</p>
+      </section>
+
       <section id="data" class="guide-section searchable" data-search-title="Data and privacy" data-search-keywords="data privacy local files upload telemetry names redaction sharing chat fflogs service">
         <div class="section-heading">
           <p class="eyebrow">Data &amp; privacy</p>
@@ -127,7 +142,7 @@
           <div><strong>Storage is visible</strong><p>Data shows the number of saved pulls, detail-file count, recorded-pull size, total plugin folder size, debug-file size, and the local folder path.</p></div>
           <div><strong>Name Redaction is visual</strong><p>It protects screenshots and shared display. Existing local pull files may still contain the original captured names.</p></div>
           <div><strong>Chat sharing is optional</strong><p>Death links are Dalamud chat payloads that help another Better Deaths user find a matching local recap. They are not web uploads.</p></div>
-          <div><strong>FFLogs Analyzer is the network exception</strong><p>When you choose the FFLogs source, the report code is sent to WTF.DIG's service so it can retrieve that report from FFLogs. Local Pull analysis does not use that lookup.</p></div>
+          <div><strong>FFLogs imports</strong><p>Review and the analyzer request the selected report directly from FFLogs through your connected account. Local pulls need no FFLogs connection. Use <strong>Disconnect</strong> in Options to remove the saved sign-in.</p></div>
           <div><strong>Feedback opens your browser</strong><p>The feedback button asks for confirmation, then opens the Punish Discord invite. Better Deaths does not attach pull data to that link.</p></div>
         </div>
       </section>
